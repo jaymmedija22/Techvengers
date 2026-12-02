@@ -39,6 +39,12 @@ function Home() {
   const canViewJobHistory =
     user.role_name === 'Superadmin' ||
     user.permissions?.includes('job_history.view')
+  const canViewSales =
+    user.role_name === 'Superadmin' ||
+    user.permissions?.includes('sales.view')
+  const canAddSales =
+    user.role_name === 'Superadmin' ||
+    user.permissions?.includes('sales.add')
 
   const modules = [
     { name: 'Customer', icon: '👥', target: '/customers' },
@@ -54,7 +60,9 @@ function Home() {
       ? [{ name: 'Job History', icon: '🗂️', target: '/job-history' }]
       : []),
     { name: 'Human Resources', icon: '👨‍💼', target: '#human-resources' },
-    { name: 'Sales', icon: '📈', target: '#sales' },
+    ...(canViewSales || canAddSales
+      ? [{ name: 'Sales', icon: '📈', target: '/sales' }]
+      : []),
     { name: 'Reports', icon: '📊', target: '#reports' },
   ]
 
@@ -74,7 +82,9 @@ function Home() {
       ? [{ name: 'Manage Job History', icon: '🗂️', target: '/job-history' }]
       : []),
     { name: 'Human Resources', icon: '👨‍💼', target: '#human-resources' },
-    { name: 'Sales Pipeline', icon: '📈', target: '#sales' },
+    ...(canViewSales || canAddSales
+      ? [{ name: 'Sales List', icon: '📈', target: '/sales' }]
+      : []),
     { name: 'Reports', icon: '📊', target: '#reports' },
     ...(isAdmin
       ? [{ name: 'Manage Users', icon: '🔐', target: '/users' }]

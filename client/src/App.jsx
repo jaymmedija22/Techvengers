@@ -15,6 +15,7 @@
   import EmployeeManagement from './pages/EmployeeManagement'
   import EmployeeProfile from './pages/EmployeeProfile'
   import JobHistoryManagement from './pages/JobHistoryManagement'
+  import SalesList from './pages/SalesList'
 
   function App() {
     return (
@@ -35,6 +36,7 @@
             <Route path="/employees" element={<EmployeeManagement />} />
             <Route path="/employees/:empno" element={<EmployeeProfile />} />
             <Route path="/job-history" element={<JobHistoryManagement />} />
+            <Route path="/sales" element={<SalesList />} />
             <Route path="/set-password" element={<SetPassword />} />
           </Routes>
         </AuthProvider>
