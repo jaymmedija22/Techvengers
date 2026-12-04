@@ -1,5 +1,29 @@
 # HOPE ERP database indexes and recovery
 
+## Sales transaction deletion rules
+
+Migration `0029_sales_child_delete_restrictions.sql` makes the existing
+`salesdetail.transno` and `payment.transno` foreign keys explicitly
+`ON DELETE RESTRICT`. Their previous PostgreSQL default was `NO ACTION`;
+neither relationship cascades, and permanent deletion of a referenced sale is
+rejected immediately. The sales primary key and existing child-key indexes
+support these integrity checks.
+
+The migration adds `sales.is_deleted` and `sales.deleted_at` for soft-delete
+and restore workflows. A check constraint requires the timestamp to be null
+for active sales and present for soft-deleted sales. Soft deletion and restore
+are updates to the sales row only: detail and payment rows and their foreign
+keys remain unchanged. No existing sales or child rows are deleted or rewritten
+by the migration.
+
+Run `verification/0029_sales_delete_rules.sql` against a non-production
+database with representative sales, details, and payments. It checks the
+installed FK actions and orphan conditions, attempts permanent deletes of
+referenced sales, exercises soft delete and restore, and checks that an
+unreferenced sale can be deleted. Synthetic deletion scenarios run against
+temporary tables, and the script rolls back all changes. The script does not
+add application/API routes.
+
 ## HR index review
 
 Employee, department, and job identifiers are already primary keys. Job history
