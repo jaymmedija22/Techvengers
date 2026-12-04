@@ -1,5 +1,36 @@
 # HOPE ERP database indexes and recovery
 
+## Audit log viewer query
+
+`queries/audit_log_viewer.sql` is a read-only, parameterized PostgreSQL query
+for retrieving audit events with actor and affected-user details, action
+descriptions, and module names. Pass parameters in this order:
+
+1. Actor user ID (`integer`, optional)
+2. Action (`text`, optional; for example, `GRANTED` or `REVOKED`)
+3. Module code (`text`, optional; for example, `hr`)
+4. Inclusive start timestamp (`timestamptz`, optional)
+5. Exclusive end timestamp (`timestamptz`, optional)
+6. Sort direction (`ASC` or `DESC`, optional; defaults to `DESC`)
+
+Use an exclusive end timestamp so adjacent date ranges do not overlap; for a
+date-only end selection, pass midnight at the start of the following day.
+Unknown sort values fall back to descending order. The query always applies a
+stable audit ID tie-breaker. It does not insert, update, or delete records.
+
+The current `audit_log` schema records permission grants and revocations and
+does not contain previous/updated value columns. The query returns `NULL` for
+those two fields instead of inferring values that were never recorded. It
+identifies the affected record using `target_user_id` and resolves the module
+through the audited right when the corresponding catalogue rows are present;
+left joins preserve audit events if catalogue data is later unavailable.
+Migration `0028_audit_log_viewer_indexes.sql` adds indexes for time-range,
+actor, and right/module filtering.
+
+The query is intended to be called by the authorized Superadmin viewer; the
+calling API must enforce authentication and authorization. The SELECT itself
+does not grant access to users.
+
 ## HR index review
 
 Employee, department, and job identifiers are already primary keys. Job history
