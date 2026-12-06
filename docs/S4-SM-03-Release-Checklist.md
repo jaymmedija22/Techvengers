@@ -61,7 +61,7 @@ provides evidence; include a link, test run, PR, or dated confirmation.
 | Sprint planning / board work | [#210 S4-SM-01](https://github.com/jaymmedija22/Techvengers/issues/210) | **Tracker closed** | Planning notes are in `docs/S4-SM-01-Sprint-4-Planning-Notes.md`; board synchronization is separately unverified. |
 | Mid-sprint check / impediments | [#211 S4-SM-02](https://github.com/jaymmedija22/Techvengers/issues/211) | **Tracker closed** | Report is in `docs/S4-SM-04-Mid-Sprint-Check-and-Impediment-Log.md`; it records owner updates/board sync as outstanding. |
 | Release checklist and demo | [#212 S4-SM-03](https://github.com/jaymmedija22/Techvengers/issues/212) | **Open — this documentation is prepared on the named feature branch; PR/acceptance pending** | Team review, merge/push, and evidence-backed updates to each gate. |
-| Peer evaluations | [#213 S4-SM-04](https://github.com/jaymmedija22/Techvengers/issues/213) | **Open — unverified** | Complete through the team-agreed, access-controlled process; do not put private evaluations in this release doc. |
+| Peer evaluations | [#213 S4-SM-04](https://github.com/jaymmedija22/Techvengers/issues/213); [form and collection instructions](./S4-SM-04-Final-Peer-Evaluation-Form.md) | **Open — form prepared; team setup/collection unverified** | Complete through the team-agreed, access-controlled process; do not put private evaluations in this release doc. |
 | Final review / retrospective / report | [#214 S4-SM-05](https://github.com/jaymmedija22/Techvengers/issues/214) | **Open — unverified** | Record accepted outcomes, retrospective actions, and owners after release review. |
 
 **Tracker count at snapshot:** 29 Sprint 4 issues; 8 closed and 21 open.
