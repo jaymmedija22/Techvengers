@@ -122,8 +122,8 @@ async function loadSalesReportLines(startDate, endDate) {
        ON detail.sale_detail_id = lines.sale_detail_id
      WHERE lines.salesdate >= $1::DATE
        AND lines.salesdate < ($2::DATE + INTERVAL '1 day')
-       AND COALESCE(sale.is_deleted, FALSE) = FALSE
-       AND COALESCE(detail.is_deleted, FALSE) = FALSE
+       AND COALESCE((to_jsonb(sale)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
+       AND COALESCE((to_jsonb(detail)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
      ORDER BY lines.transno, lines.sale_detail_id`,
     [startDate, endDate]
   );

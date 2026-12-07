@@ -272,8 +272,14 @@ test("sales report date bounds are inclusive and soft-deleted sales and lines ar
   const query = dataQueryCalls[dataQueryCalls.length - 1].sql;
   assert.match(query, /lines\.salesdate >= \$1::DATE/);
   assert.match(query, /lines\.salesdate < \(\$2::DATE \+ INTERVAL '1 day'\)/);
-  assert.match(query, /COALESCE\(sale\.is_deleted, FALSE\) = FALSE/);
-  assert.match(query, /COALESCE\(detail\.is_deleted, FALSE\) = FALSE/);
+  assert.match(
+    query,
+    /COALESCE\(\(to_jsonb\(sale\)->>'is_deleted'\)::BOOLEAN, FALSE\) = FALSE/
+  );
+  assert.match(
+    query,
+    /COALESCE\(\(to_jsonb\(detail\)->>'is_deleted'\)::BOOLEAN, FALSE\) = FALSE/
+  );
   assert.deepEqual(dataQueryCalls[dataQueryCalls.length - 1].values, [
     "2026-01-01",
     "2026-01-31",
