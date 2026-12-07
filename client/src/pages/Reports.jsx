@@ -6,6 +6,19 @@ import './Reports.css'
 
 const API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:3000/api'}/reports`
 
+function toDateInputValue(date) {
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return localDate.toISOString().slice(0, 10)
+}
+
+function getDefaultSalesDates() {
+  const today = new Date()
+  return {
+    startDate: `${today.getFullYear()}-01-01`,
+    endDate: toDateInputValue(today),
+  }
+}
+
 function displayValue(value, key) {
   if (value === null || value === undefined || value === '') return '—'
   if (key === 'is_active') return value ? 'Active' : 'Separated'
@@ -24,6 +37,15 @@ function Reports() {
   const [error, setError] = useState('')
   const [employeeDraft, setEmployeeDraft] = useState('')
   const [employeeFilter, setEmployeeFilter] = useState('')
+  const [salesFilterDraft, setSalesFilterDraft] = useState(() => ({
+    ...getDefaultSalesDates(),
+    topN: '10',
+  }))
+  const [salesFilters, setSalesFilters] = useState(() => ({
+    ...getDefaultSalesDates(),
+    topN: '10',
+  }))
+  const [filterError, setFilterError] = useState('')
 
   useEffect(() => {
     if (!report || !allowed) return undefined
@@ -38,6 +60,11 @@ function Reports() {
         const query = new URLSearchParams()
         if (report.id === 'employee-job-history' && employeeFilter) {
           query.set('empno', employeeFilter)
+        }
+        if (report.salesRanking) {
+          query.set('startDate', salesFilters.startDate)
+          query.set('endDate', salesFilters.endDate)
+          query.set('topN', salesFilters.topN)
         }
         const suffix = query.size ? `?${query.toString()}` : ''
         const response = await fetch(`${API_URL}/${report.endpoint}${suffix}`, {
@@ -62,7 +89,7 @@ function Reports() {
 
     fetchReport()
     return () => controller.abort()
-  }, [report, allowed, employeeFilter])
+  }, [report, allowed, employeeFilter, salesFilters])
 
   if (loading) {
     return <main className="reports-loading">Checking your session…</main>
@@ -129,7 +156,7 @@ function Reports() {
                   to={`/reports/${item.id}`}
                 >
                   <span className={`reports-card-icon reports-icon-${index + 1}`} aria-hidden="true">
-                    {['▤', '♙', '▥', '↗'][index]}
+                    {['↗', '▦', '↗', '▤', '♙', '▥', '↗'][index]}
                   </span>
                   <h2>{item.title}</h2>
                   <p>{item.description}</p>
@@ -219,17 +246,87 @@ function Reports() {
           </form>
         )}
 
+        {report.salesRanking && (
+          <form
+            className="reports-filter reports-sales-filter"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!salesFilterDraft.startDate || !salesFilterDraft.endDate) {
+                setFilterError('Choose both a start date and an end date.')
+                return
+              }
+              if (salesFilterDraft.endDate < salesFilterDraft.startDate) {
+                setFilterError('The end date must be on or after the start date.')
+                return
+              }
+              if (!/^\d+$/.test(salesFilterDraft.topN) ||
+                Number(salesFilterDraft.topN) < 1 ||
+                Number(salesFilterDraft.topN) > 100) {
+                setFilterError('Top N must be a whole number between 1 and 100.')
+                return
+              }
+              setFilterError('')
+              setSalesFilters({ ...salesFilterDraft })
+            }}
+          >
+            <label htmlFor="report-start-date">Date range</label>
+            <input
+              id="report-start-date"
+              type="date"
+              onChange={(event) => setSalesFilterDraft((previous) => ({
+                ...previous,
+                startDate: event.target.value,
+              }))}
+              value={salesFilterDraft.startDate}
+            />
+            <span className="reports-filter-range-separator" aria-hidden="true">to</span>
+            <label className="reports-visually-hidden" htmlFor="report-end-date">End date</label>
+            <input
+              id="report-end-date"
+              type="date"
+              onChange={(event) => setSalesFilterDraft((previous) => ({
+                ...previous,
+                endDate: event.target.value,
+              }))}
+              value={salesFilterDraft.endDate}
+            />
+            <label htmlFor="report-top-n">Top N</label>
+            <input
+              id="report-top-n"
+              className="reports-top-n-input"
+              type="number"
+              min="1"
+              max="100"
+              step="1"
+              onChange={(event) => setSalesFilterDraft((previous) => ({
+                ...previous,
+                topN: event.target.value,
+              }))}
+              value={salesFilterDraft.topN}
+            />
+            <button className="reports-button reports-button-secondary" type="submit">
+              Apply filters
+            </button>
+            {filterError && <p className="reports-filter-error" role="alert">{filterError}</p>}
+          </form>
+        )}
+
         <section className="reports-table-card" aria-label={`${report.title} report results`}>
           <div className="reports-table-heading">
             <div>
               <h2>Report results</h2>
-              <p>Generated from the latest available records.</p>
+              <p>
+                {report.salesRanking
+                  ? `Inclusive period: ${salesFilters.startDate} through ${salesFilters.endDate} · Top ${salesFilters.topN}`
+                  : 'Generated from the latest available records.'}
+              </p>
             </div>
             <span className="reports-count">
-              {loadingReport ? 'Loading…' : `${rows.length} ${rows.length === 1 ? 'record' : 'records'}`}
+              {loadingReport ? 'Loading…' : `${rows.length} ${rows.length === 1 ? (report.salesRanking ? 'ranked result' : 'record') : (report.salesRanking ? 'ranked results' : 'records')}`}
             </span>
           </div>
 
+          {filterError && <p className="reports-error" role="alert">{filterError}</p>}
           {error && <p className="reports-error" role="alert">{error}</p>}
           {loadingReport ? (
             <div className="reports-empty">Loading report data…</div>
@@ -243,7 +340,7 @@ function Reports() {
                 </thead>
                 <tbody>
                   {rows.map((row, rowIndex) => (
-                    <tr key={`${row.empno || row.prodcode}-${row.effdate || row.price_effdate || rowIndex}`}>
+                    <tr key={`${row.transno || row.empno || row.prodcode || row.custno || 'row'}-${row.effdate || row.price_effdate || row.rank || rowIndex}`}>
                       {headings.map(([key]) => (
                         <td key={key}>{displayValue(row[key], key)}</td>
                       ))}

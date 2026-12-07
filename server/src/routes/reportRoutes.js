@@ -1,5 +1,14 @@
 const express = require("express");
 const pool = require("../config/database");
+const {
+  DEFAULT_TOP_N,
+  MAX_TOP_N,
+  isValidDate,
+  parseTopN,
+  rankTopCustomers,
+  rankTopProducts,
+  rankTopSales,
+} = require("../reports/salesReportCalculations");
 
 const router = express.Router();
 
@@ -60,6 +69,97 @@ function requireReportPermission(rightCode) {
       });
     }
   };
+}
+
+function getSalesReportFilters(req, res) {
+  const { startDate, endDate, topN: rawTopN } = req.query;
+  const topN = rawTopN === undefined ? DEFAULT_TOP_N : parseTopN(rawTopN);
+
+  if (!isValidDate(startDate) || !isValidDate(endDate)) {
+    res.status(400).json({
+      status: "error",
+      message: "Enter valid startDate and endDate values in YYYY-MM-DD format.",
+    });
+    return null;
+  }
+
+  if (endDate < startDate) {
+    res.status(400).json({
+      status: "error",
+      message: "The end date must be on or after the start date.",
+    });
+    return null;
+  }
+
+  if (topN === null) {
+    res.status(400).json({
+      status: "error",
+      message: `Top N must be a whole number between 1 and ${MAX_TOP_N}.`,
+    });
+    return null;
+  }
+
+  return { startDate, endDate, topN };
+}
+
+async function loadSalesReportLines(startDate, endDate) {
+  const result = await pool.query(
+    `SELECT
+       lines.transno,
+       lines.salesdate::text AS salesdate,
+       lines.custno,
+       lines.custname,
+       lines.empno,
+       lines.salesperson_name,
+       lines.prodcode,
+       lines.product_description,
+       lines.quantity::text AS quantity,
+       lines.line_amount::text AS line_amount
+     FROM public.vw_sales_line_amounts AS lines
+     JOIN public.sales AS sale
+       ON sale.transno = lines.transno
+     JOIN public.salesdetail AS detail
+       ON detail.sale_detail_id = lines.sale_detail_id
+     WHERE lines.salesdate >= $1::DATE
+       AND lines.salesdate < ($2::DATE + INTERVAL '1 day')
+       AND COALESCE(sale.is_deleted, FALSE) = FALSE
+       AND COALESCE(detail.is_deleted, FALSE) = FALSE
+     ORDER BY lines.transno, lines.sale_detail_id`,
+    [startDate, endDate]
+  );
+  return result.rows;
+}
+
+function createTopSalesReport(reportId, title, permission, calculate) {
+  return router.get(
+    `/${reportId}`,
+    requireReportPermission(permission),
+    async (req, res) => {
+      const filters = getSalesReportFilters(req, res);
+      if (!filters) return;
+
+      try {
+        const lines = await loadSalesReportLines(filters.startDate, filters.endDate);
+        const rows = calculate(lines, filters.topN);
+        return res.json({
+          status: "success",
+          report: reportId,
+          filters: {
+            startDate: filters.startDate,
+            endDate: filters.endDate,
+            topN: filters.topN,
+          },
+          rows,
+        });
+      } catch (error) {
+        console.error(`${title} report error:`, error);
+        return res.status(500).json({
+          status: "error",
+          message: `Unable to retrieve the ${title} report.`,
+        });
+      }
+    }
+  );
 }
 
 router.get(
@@ -227,6 +327,27 @@ router.get(
       });
     }
   }
+);
+
+createTopSalesReport(
+  "top-customers",
+  "Top Customers",
+  "reports.top_customers",
+  rankTopCustomers
+);
+
+createTopSalesReport(
+  "top-products",
+  "Top Products",
+  "reports.top_products",
+  rankTopProducts
+);
+
+createTopSalesReport(
+  "top-sales",
+  "Top Sales",
+  "reports.top_sales",
+  rankTopSales
 );
 
 module.exports = router;
