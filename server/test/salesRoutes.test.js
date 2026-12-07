@@ -7,10 +7,19 @@ const permissions = new Map([
   ["sales-viewer", new Set(["sales.view"])],
   ["sales-creator", new Set(["sales.add"])],
   ["sales-user", new Set(["sales.view", "sales.add"])],
+  ["details-viewer", new Set(["sale_details.view"])],
+  ["details-manager", new Set([
+    "sale_details.view",
+    "sale_details.add",
+    "sale_details.edit",
+    "sale_details.delete",
+  ])],
 ]);
 let duplicateTransactionNumber = false;
 let exhaustedTransactionNumbers = false;
 let connectionCount = 0;
+let detailRows = [];
+let noHistoricalPrice = false;
 
 const database = {
   async query(sql, values = []) {
@@ -30,7 +39,7 @@ const database = {
       return { rows: allowed ? [{ allowed: 1 }] : [], rowCount: allowed ? 1 : 0 };
     }
 
-    if (sql.includes("FROM public.sales AS sales")) {
+    if (sql.includes("SELECT sales.transno, sales.salesdate, sales.custno")) {
       return {
         rows: [{
           transno: "TR000001",
@@ -42,6 +51,56 @@ const database = {
           lastname: "Seller",
         }],
         rowCount: 1,
+      };
+    }
+
+    if (sql.includes("FROM public.vw_sales_totals")) {
+      return {
+        rows: [{
+          transno: values[0],
+          salesdate: "2026-12-02",
+          custno: "C0001",
+          custname: "Acme",
+          empno: "00001",
+          salesperson_name: "Sam Seller",
+          line_item_count: detailRows.length,
+          sales_total: detailRows.reduce(
+            (total, detail) => total + Number((detail.quantity * 12.5).toFixed(2)),
+            0,
+          ),
+          total_is_complete: true,
+        }],
+        rowCount: 1,
+      };
+    }
+
+    if (sql.includes("FROM public.vw_sales_line_amounts")) {
+      return {
+        rows: detailRows.map((detail) => ({
+          ...detail,
+          product_description: "Demo Product",
+          unitprice: 12.5,
+          price_effdate: "2026-01-01",
+          line_amount: Number((detail.quantity * 12.5).toFixed(2)),
+        })),
+        rowCount: detailRows.length,
+      };
+    }
+
+    if (sql.includes("LEFT JOIN public.vw_active_products")) {
+      return {
+        rows: values[0] === "TR000001"
+          ? [{
+            transno: "TR000001",
+            salesdate: "2026-12-02",
+            prodcode: "D90001",
+            description: "Demo Product",
+            unit: "pc",
+            unitprice: 12.5,
+            price_effdate: "2026-01-01",
+          }]
+          : [],
+        rowCount: values[0] === "TR000001" ? 1 : 0,
       };
     }
 
@@ -65,6 +124,59 @@ const database = {
       async query(sql, values = []) {
         if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
           return { rows: [], rowCount: 0 };
+        }
+
+        if (sql.includes("FROM public.sales") && sql.includes("FOR UPDATE")) {
+          return values[0] === "TR000001"
+            ? { rows: [{ salesdate: "2026-12-02" }], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }
+
+        if (sql.includes("FROM public.product")) {
+          return values[0] === "D90001"
+            ? { rows: [{ found: true }], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }
+
+        if (sql.includes("FROM public.pricehist")) {
+          return !noHistoricalPrice && values[0] === "D90001"
+            ? { rows: [{ unitprice: 12.5, effdate: "2026-01-01" }], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }
+
+        if (sql.includes("INSERT INTO public.salesdetail")) {
+          if (detailRows.some((detail) => (
+            detail.transno === values[0] && detail.prodcode === values[1]
+          ))) {
+            const error = new Error("duplicate sale item");
+            error.code = "23505";
+            throw error;
+          }
+          const detail = {
+            transno: values[0],
+            prodcode: values[1],
+            quantity: values[2],
+          };
+          detailRows.push(detail);
+          return { rows: [detail], rowCount: 1 };
+        }
+
+        if (sql.includes("UPDATE public.salesdetail")) {
+          const detail = detailRows.find((row) => (
+            row.transno === values[0] && row.prodcode === values[1]
+          ));
+          if (!detail) return { rows: [], rowCount: 0 };
+          detail.quantity = values[2];
+          return { rows: [detail], rowCount: 1 };
+        }
+
+        if (sql.includes("DELETE FROM public.salesdetail")) {
+          const index = detailRows.findIndex((row) => (
+            row.transno === values[0] && row.prodcode === values[1]
+          ));
+          if (index < 0) return { rows: [], rowCount: 0 };
+          const [detail] = detailRows.splice(index, 1);
+          return { rows: [detail], rowCount: 1 };
         }
 
         if (sql.includes("FROM public.customer")) {
@@ -147,9 +259,144 @@ test("sales list requires an authenticated user and sales.view", async () => {
   const forbidden = await fetch(`${baseUrl}/api/sales`, {
     headers: { "x-user-id": "sales-creator" },
   });
-
   assert.equal(anonymous.status, 401);
   assert.equal(forbidden.status, 403);
+});
+
+test("sale details require sale_details.view and return historical prices and totals", async () => {
+    detailRows = [];
+    const anonymous = await fetch(`${baseUrl}/api/sales/TR000001/details`);
+    const denied = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      headers: { "x-user-id": "sales-viewer" },
+    });
+    const response = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      headers: { "x-user-id": "details-viewer" },
+    });
+    const data = await response.json();
+
+    assert.equal(anonymous.status, 401);
+    assert.equal(denied.status, 403);
+    assert.equal(response.status, 200);
+    assert.equal(data.sale.transno, "TR000001");
+    assert.deepEqual(data.details, []);
+  });
+
+test("sale detail options return active products priced on the transaction date", async () => {
+    const response = await fetch(`${baseUrl}/api/sales/TR000001/details/options`, {
+      headers: { "x-user-id": "details-manager" },
+    });
+    const data = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(data.products[0].unitprice, 12.5);
+    assert.equal(data.products[0].price_effdate, "2026-01-01");
+  });
+
+test("sale detail add, edit, and delete enforce permissions and keep parent association", async () => {
+    detailRows = [];
+    const denied = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-id": "details-viewer",
+      },
+      body: JSON.stringify({ prodCode: "D90001", quantity: 2 }),
+    });
+    assert.equal(denied.status, 403);
+
+    const add = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-id": "details-manager",
+      },
+      body: JSON.stringify({ prodCode: "d90001", quantity: "2.50" }),
+    });
+    const added = await add.json();
+    assert.equal(add.status, 201);
+    assert.equal(added.detail.transno, "TR000001");
+    assert.equal(added.detail.prodcode, "D90001");
+    assert.equal(added.detail.unitprice, 12.5);
+
+    const edit = await fetch(`${baseUrl}/api/sales/TR000001/details/D90001`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-id": "details-manager",
+      },
+      body: JSON.stringify({ quantity: "4" }),
+    });
+    const edited = await edit.json();
+    assert.equal(edit.status, 200);
+    assert.equal(edited.detail.quantity, 4);
+    assert.equal(edited.detail.transno, "TR000001");
+
+    const refreshedDetails = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      headers: { "x-user-id": "details-manager" },
+    });
+    const refreshed = await refreshedDetails.json();
+    assert.equal(refreshed.details[0].line_amount, 50);
+    assert.equal(refreshed.sale.sales_total, 50);
+
+    const deniedRemove = await fetch(`${baseUrl}/api/sales/TR000001/details/D90001`, {
+      method: "DELETE",
+      headers: { "x-user-id": "details-viewer" },
+    });
+    assert.equal(deniedRemove.status, 403);
+
+    const remove = await fetch(`${baseUrl}/api/sales/TR000001/details/D90001`, {
+      method: "DELETE",
+      headers: { "x-user-id": "details-manager" },
+    });
+    assert.equal(remove.status, 200);
+    assert.deepEqual(detailRows, []);
+  });
+
+test("sale detail mutations reject invalid quantities, missing parents, duplicate products, and missing prices", async () => {
+    detailRows = [];
+    const headers = {
+      "Content-Type": "application/json",
+      "x-user-id": "details-manager",
+    };
+    const connectionsBeforeInvalidQuantity = connectionCount;
+    const invalidQuantity = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prodCode: "D90001", quantity: 0 }),
+    });
+    assert.equal(invalidQuantity.status, 400);
+    assert.equal(connectionCount, connectionsBeforeInvalidQuantity);
+
+    const missingParent = await fetch(`${baseUrl}/api/sales/TR999999/details`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prodCode: "D90001", quantity: 1 }),
+    });
+    assert.equal(missingParent.status, 404);
+
+    const add = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prodCode: "D90001", quantity: 1 }),
+    });
+    assert.equal(add.status, 201);
+
+    const duplicate = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prodCode: "D90001", quantity: 1 }),
+    });
+    assert.equal(duplicate.status, 409);
+
+    noHistoricalPrice = true;
+    const noPrice = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prodCode: "D90001", quantity: 1 }),
+    });
+    noHistoricalPrice = false;
+    assert.equal(noPrice.status, 400);
+  detailRows = [];
 });
 
 test("sales list returns transactions and supports parameterized search", async () => {
