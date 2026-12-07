@@ -7,6 +7,7 @@ import './SalesList.css'
 const API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:3000/api'}/sales`
 const EMPTY_FORM = { salesDate: '', custNo: '', empNo: '' }
 const EMPTY_DETAIL_FORM = { prodCode: '', quantity: '1' }
+const EMPTY_PAYMENT_FORM = { payDate: '', amount: '' }
 
 function getLocalDate() {
   const now = new Date()
@@ -36,6 +37,10 @@ function SalesList() {
   const canAddDetail = isSuperadmin || user?.permissions?.includes('sale_details.add')
   const canEditDetail = isSuperadmin || user?.permissions?.includes('sale_details.edit')
   const canDeleteDetail = isSuperadmin || user?.permissions?.includes('sale_details.delete')
+  const canAddPayment = isSuperadmin || user?.permissions?.includes('payment.add')
+  const canViewPayments = isSuperadmin ||
+    user?.permissions?.includes('payment.view') ||
+    canAddPayment
   const canAccessSales = canViewSales || canAddSale
 
   const [sales, setSales] = useState([])
@@ -60,6 +65,13 @@ function SalesList() {
   const [detailForm, setDetailForm] = useState(EMPTY_DETAIL_FORM)
   const [editingDetailId, setEditingDetailId] = useState('')
   const [editingQuantity, setEditingQuantity] = useState('')
+  const [paymentsModalOpen, setPaymentsModalOpen] = useState(false)
+  const [paymentSale, setPaymentSale] = useState(null)
+  const [paymentRows, setPaymentRows] = useState([])
+  const [paymentLoading, setPaymentLoading] = useState(false)
+  const [paymentSaving, setPaymentSaving] = useState(false)
+  const [paymentError, setPaymentError] = useState('')
+  const [paymentForm, setPaymentForm] = useState(EMPTY_PAYMENT_FORM)
 
   const fetchSales = useCallback(async (signal) => {
     try {
@@ -203,6 +215,83 @@ function SalesList() {
       }
       setDetailProducts(data[1].products || [])
     }
+  }
+
+  async function loadPayments(transno) {
+    const response = await fetch(
+      `${API_URL}/${encodeURIComponent(transno)}/payments`,
+      { credentials: 'include' },
+    )
+    const data = await response.json()
+    if (!response.ok) {
+      throw new Error(data.message || 'Unable to retrieve transaction payments.')
+    }
+    setPaymentSale(data.sale)
+    setPaymentRows(data.payments || [])
+  }
+
+  async function openPayments(sale) {
+    setPaymentSale(sale)
+    setPaymentRows([])
+    setPaymentError('')
+    setPaymentForm({ ...EMPTY_PAYMENT_FORM, payDate: getLocalDate() })
+    setPaymentsModalOpen(true)
+    setPaymentLoading(true)
+    try {
+      await loadPayments(sale.transno)
+    } catch (loadError) {
+      setPaymentError(loadError.message || 'Unable to retrieve transaction payments.')
+    } finally {
+      setPaymentLoading(false)
+    }
+  }
+
+  async function submitPayment(event) {
+    event.preventDefault()
+    if (!paymentSale) return
+    setPaymentError('')
+
+    if (!paymentForm.payDate || !paymentForm.amount) {
+      setPaymentError('Payment date and amount are required.')
+      return
+    }
+
+    setPaymentSaving(true)
+    try {
+      const response = await fetch(
+        `${API_URL}/${encodeURIComponent(paymentSale.transno)}/payments`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(paymentForm),
+        },
+      )
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || 'Unable to record the payment.')
+      }
+
+      setPaymentForm({ ...EMPTY_PAYMENT_FORM, payDate: getLocalDate() })
+      await loadPayments(paymentSale.transno)
+      setSuccess(data.message || 'Payment recorded successfully.')
+      if (canViewSales) {
+        setLoading(true)
+        await fetchSales()
+      }
+    } catch (saveError) {
+      setPaymentError(saveError.message || 'Unable to record the payment.')
+    } finally {
+      setPaymentSaving(false)
+    }
+  }
+
+  function closePaymentsModal() {
+    if (paymentSaving) return
+    setPaymentsModalOpen(false)
+    setPaymentSale(null)
+    setPaymentRows([])
+    setPaymentError('')
   }
 
   async function openSaleDetails(sale) {
@@ -406,19 +495,19 @@ function SalesList() {
                     <th>SALES DATE</th>
                     <th>CUSTOMER</th>
                     <th>SALESPERSON</th>
-                    {canViewDetails && <th>ACTIONS</th>}
+                    {(canViewDetails || canViewPayments) && <th>ACTIONS</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={canViewDetails ? 5 : 4} className="sales-empty">
+                      <td colSpan={(canViewDetails || canViewPayments) ? 5 : 4} className="sales-empty">
                         Loading sales transactions…
                       </td>
                     </tr>
                   ) : sales.length === 0 ? (
                     <tr>
-                      <td colSpan={canViewDetails ? 5 : 4} className="sales-empty">
+                      <td colSpan={(canViewDetails || canViewPayments) ? 5 : 4} className="sales-empty">
                         {search ? 'No matching sales found.' : 'No sales transactions found.'}
                       </td>
                     </tr>
@@ -440,15 +529,28 @@ function SalesList() {
                             sale.empno}
                           <span className="sales-cell-secondary">{sale.empno}</span>
                         </td>
-                        {canViewDetails && (
+                        {(canViewDetails || canViewPayments) && (
                           <td>
-                            <button
-                              type="button"
-                              className="sales-row-action"
-                              onClick={() => openSaleDetails(sale)}
-                            >
-                              Manage items
-                            </button>
+                            <div className="sales-detail-actions">
+                              {canViewDetails && (
+                                <button
+                                  type="button"
+                                  className="sales-row-action"
+                                  onClick={() => openSaleDetails(sale)}
+                                >
+                                  Manage items
+                                </button>
+                              )}
+                              {canViewPayments && (
+                                <button
+                                  type="button"
+                                  className="sales-row-action"
+                                  onClick={() => openPayments(sale)}
+                                >
+                                  Payments
+                                </button>
+                              )}
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -808,6 +910,154 @@ function SalesList() {
                 className="sales-secondary-button"
                 onClick={closeDetailsModal}
                 disabled={detailSaving}
+              >
+                Close
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {paymentsModalOpen && paymentSale && (
+        <div className="sales-modal-overlay">
+          <section
+            className="sales-modal sales-payments-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sale-payments-title"
+          >
+            <div className="sales-modal-heading">
+              <div>
+                <span className="sales-eyebrow">PAYMENT RECORDING</span>
+                <h2 id="sale-payments-title">Payments · {paymentSale.transno}</h2>
+                <p>
+                  {formatDate(paymentSale.salesdate)} · {paymentSale.custname || paymentSale.custno}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sales-modal-close"
+                onClick={closePaymentsModal}
+                aria-label="Close transaction payments"
+                disabled={paymentSaving}
+              >
+                ×
+              </button>
+            </div>
+
+            {paymentError && (
+              <div className="sales-alert sales-alert-error" role="alert">
+                {paymentError}
+              </div>
+            )}
+
+            {paymentLoading ? (
+              <p className="sales-options-loading">Loading transaction balance…</p>
+            ) : (
+              <>
+                <dl className="sales-payment-summary">
+                  <div>
+                    <dt>Sales total</dt>
+                    <dd>{formatCurrency(paymentSale.sales_total)}</dd>
+                  </div>
+                  <div>
+                    <dt>Payments received</dt>
+                    <dd>{formatCurrency(paymentSale.payments_received)}</dd>
+                  </div>
+                  <div>
+                    <dt>Outstanding</dt>
+                    <dd>{formatCurrency(paymentSale.outstanding_balance)}</dd>
+                  </div>
+                </dl>
+
+                <div className="sales-detail-table-wrap">
+                  <table className="sales-table sales-payment-table">
+                    <thead>
+                      <tr>
+                        <th>RECEIPT</th>
+                        <th>PAYMENT DATE</th>
+                        <th>AMOUNT</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paymentRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="sales-empty">
+                            No payments have been recorded for this transaction.
+                          </td>
+                        </tr>
+                      ) : paymentRows.map((payment) => (
+                        <tr key={payment.orno}>
+                          <td><strong>{payment.orno}</strong></td>
+                          <td>{formatDate(payment.paydate)}</td>
+                          <td>{formatCurrency(payment.amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {canAddPayment && (
+                  <form className="sales-add-payment-form" onSubmit={submitPayment}>
+                    <h3>Record a payment</h3>
+                    {!paymentSale.balance_is_complete && (
+                      <p className="sales-payment-warning" role="status">
+                        This transaction has an incomplete balance and cannot accept a payment.
+                      </p>
+                    )}
+                    <div className="sales-payment-fields">
+                      <label className="sales-form-field">
+                        <span>Payment date <b>*</b></span>
+                        <input
+                          type="date"
+                          value={paymentForm.payDate}
+                          min={String(paymentSale.salesdate).slice(0, 10)}
+                          max={getLocalDate()}
+                          onChange={(event) => setPaymentForm((previous) => ({
+                            ...previous,
+                            payDate: event.target.value,
+                          }))}
+                          required
+                        />
+                      </label>
+                      <label className="sales-form-field">
+                        <span>Amount <b>*</b></span>
+                        <input
+                          type="number"
+                          min="0.01"
+                          max={paymentSale.outstanding_balance ?? undefined}
+                          step="0.01"
+                          value={paymentForm.amount}
+                          onChange={(event) => setPaymentForm((previous) => ({
+                            ...previous,
+                            amount: event.target.value,
+                          }))}
+                          required
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="submit"
+                      className="sales-primary-button"
+                      disabled={
+                        paymentSaving ||
+                        !paymentSale.balance_is_complete ||
+                        Number(paymentSale.outstanding_balance) <= 0
+                      }
+                    >
+                      {paymentSaving ? 'Recording…' : 'Record payment'}
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
+
+            <div className="sales-modal-actions">
+              <button
+                type="button"
+                className="sales-secondary-button"
+                onClick={closePaymentsModal}
+                disabled={paymentSaving}
               >
                 Close
               </button>
