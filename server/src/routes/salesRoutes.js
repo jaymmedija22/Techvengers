@@ -95,10 +95,10 @@ function parseQuantity(value) {
 
 async function loadActiveSale(client, transNo) {
   const result = await client.query(
-    `SELECT salesdate
-     FROM public.sales
-     WHERE transno = $1
-       AND is_deleted = FALSE
+    `SELECT sales.salesdate
+     FROM public.sales AS sales
+     WHERE sales.transno = $1
+       AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
      FOR UPDATE`,
     [transNo]
   );
@@ -216,7 +216,7 @@ router.get(
            LIMIT 1
          ) AS price ON TRUE
          WHERE sales.transno = $1
-           AND sales.is_deleted = FALSE
+           AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
          ORDER BY product.prodcode`,
         [transNo]
       );
@@ -260,7 +260,7 @@ router.get(
          FROM public.vw_sales_totals AS totals
          JOIN public.sales AS sales ON sales.transno = totals.transno
          WHERE totals.transno = $1
-           AND sales.is_deleted = FALSE`,
+           AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE`,
         [transNo]
       );
 
