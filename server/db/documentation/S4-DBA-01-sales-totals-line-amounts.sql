@@ -1,14 +1,18 @@
 -- S4-DBA-01: Sales line amounts and transaction totals
 -- Implementation views are created by:
 -- server/db/migrations/0025_sales_line_amounts_and_totals.sql
+-- Updated for snapshots by server/db/migrations/0030_salesdetail_price_snapshots.sql
 --
--- Unit prices are resolved from the latest non-deleted price-history record
--- effective on or before the sales date. Amounts are rounded to two decimals.
--- A transaction total is NULL and total_is_complete is FALSE when any line
--- has no effective price or has a NULL quantity.
+-- New line prices are selected from the latest non-deleted price-history
+-- record effective on or before the sales date, then stored on that line.
+-- Later price-history edits do not change existing sale lines. Amounts are
+-- rounded to two decimals. A transaction total is NULL and total_is_complete
+-- is FALSE when any line has no effective price or has a NULL quantity.
 --
 -- Existing indexes support these lookups:
---   salesdetail PRIMARY KEY (transno, prodcode)
+--   salesdetail PRIMARY KEY (sale_detail_id)
+--   idx_salesdetail_transno (transno)
+--   idx_salesdetail_prodcode_transno (prodcode, transno)
 --   pricehist PRIMARY KEY (effdate, prodcode)
 --   idx_pricehist_active_product_effdate (prodcode, effdate DESC)
 
@@ -21,6 +25,7 @@ SELECT
     custname,
     empno,
     salesperson_name,
+    sale_detail_id,
     prodcode,
     product_description,
     quantity,
@@ -29,7 +34,7 @@ SELECT
     line_amount
 FROM public.vw_sales_line_amounts
 WHERE transno = 'TR000001'
-ORDER BY prodcode;
+ORDER BY sale_detail_id;
 
 -- 2. Transaction total and completeness status.
 SELECT
