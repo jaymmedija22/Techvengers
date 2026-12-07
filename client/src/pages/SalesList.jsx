@@ -4,7 +4,7 @@ import { useAuth } from '../AuthContext'
 import '../App.css'
 import './SalesList.css'
 
-const API_URL = 'http://localhost:3000/api/sales'
+const API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:3000/api'}/sales`
 const EMPTY_FORM = { salesDate: '', custNo: '', empNo: '' }
 const EMPTY_DETAIL_FORM = { prodCode: '', quantity: '1' }
 
