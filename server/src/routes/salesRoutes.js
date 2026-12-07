@@ -83,6 +83,12 @@ function normalizeProductCode(value) {
     : null;
 }
 
+function normalizeSaleDetailId(value) {
+  return typeof value === "string" && /^[1-9]\d*$/.test(value)
+    ? value
+    : null;
+}
+
 function parseQuantity(value) {
   const raw = typeof value === "number" ? String(value) : value;
   if (typeof raw !== "string" || !/^\d{1,8}(?:\.\d{1,2})?$/.test(raw.trim())) {
@@ -123,7 +129,7 @@ function sendTransactionError(res, error, defaultMessage) {
   if (error.code === "23505") {
     return res.status(409).json({
       status: "error",
-      message: "This product is already on the sale.",
+      message: "The sale item could not be uniquely saved. Please retry.",
     });
   }
   if (error.code === "23503") {
@@ -272,11 +278,11 @@ router.get(
       }
 
       const linesResult = await pool.query(
-        `SELECT transno, prodcode, product_description, quantity,
+        `SELECT transno, sale_detail_id, prodcode, product_description, quantity,
                 price_effdate, unitprice, line_amount
          FROM public.vw_sales_line_amounts
          WHERE transno = $1
-         ORDER BY prodcode`,
+         ORDER BY sale_detail_id`,
         [transNo]
       );
 
@@ -354,10 +360,12 @@ router.post(
       }
 
       const result = await client.query(
-        `INSERT INTO public.salesdetail (transno, prodcode, quantity)
-         VALUES ($1, $2, $3)
-         RETURNING transno, prodcode, quantity`,
-        [transNo, productCode, quantity]
+        `INSERT INTO public.salesdetail
+           (transno, prodcode, quantity, unitprice, price_effdate)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING transno, sale_detail_id, prodcode, quantity,
+                   unitprice, price_effdate`,
+        [transNo, productCode, quantity, price.unitprice, price.effdate]
       );
 
       await client.query("COMMIT");
@@ -365,7 +373,7 @@ router.post(
       return res.status(201).json({
         status: "success",
         message: "Sale item added successfully.",
-        detail: { ...result.rows[0], ...price },
+        detail: result.rows[0],
       });
     } catch (error) {
       if (transactionOpen) {
@@ -383,14 +391,14 @@ router.post(
 );
 
 router.patch(
-  "/:transno/details/:prodcode",
+  "/:transno/details/:saleDetailId",
   requireSalesPermission("sale_details.edit"),
   async (req, res) => {
     const transNo = normalizeTransactionNumber(req.params.transno);
-    const productCode = normalizeProductCode(req.params.prodcode);
+    const saleDetailId = normalizeSaleDetailId(req.params.saleDetailId);
     const quantity = parseQuantity(req.body?.quantity);
 
-    if (!transNo || !productCode || quantity === null) {
+    if (!transNo || !saleDetailId || quantity === null) {
       return res.status(400).json({
         status: "error",
         message: "Enter a valid transaction, product, and quantity greater than zero.",
@@ -414,23 +422,14 @@ router.patch(
         });
       }
 
-      const price = await resolveHistoricalPrice(client, productCode, sale.salesdate);
-      if (!price) {
-        await client.query("ROLLBACK");
-        transactionOpen = false;
-        return res.status(400).json({
-          status: "error",
-          message: "No active price history exists for this product on the sale date.",
-        });
-      }
-
       const result = await client.query(
         `UPDATE public.salesdetail
          SET quantity = $3
          WHERE transno = $1
-           AND prodcode = $2
-         RETURNING transno, prodcode, quantity`,
-        [transNo, productCode, quantity]
+           AND sale_detail_id = $2
+         RETURNING transno, sale_detail_id, prodcode, quantity,
+                   unitprice, price_effdate`,
+        [transNo, saleDetailId, quantity]
       );
       if (result.rowCount === 0) {
         await client.query("ROLLBACK");
@@ -446,7 +445,7 @@ router.patch(
       return res.json({
         status: "success",
         message: "Sale item updated successfully.",
-        detail: { ...result.rows[0], ...price },
+        detail: result.rows[0],
       });
     } catch (error) {
       if (transactionOpen) {
@@ -464,12 +463,12 @@ router.patch(
 );
 
 router.delete(
-  "/:transno/details/:prodcode",
+  "/:transno/details/:saleDetailId",
   requireSalesPermission("sale_details.delete"),
   async (req, res) => {
     const transNo = normalizeTransactionNumber(req.params.transno);
-    const productCode = normalizeProductCode(req.params.prodcode);
-    if (!transNo || !productCode) {
+    const saleDetailId = normalizeSaleDetailId(req.params.saleDetailId);
+    if (!transNo || !saleDetailId) {
       return res.status(400).json({ status: "error", message: "Invalid transaction or product." });
     }
 
@@ -492,9 +491,9 @@ router.delete(
       const result = await client.query(
         `DELETE FROM public.salesdetail
          WHERE transno = $1
-           AND prodcode = $2
-         RETURNING transno, prodcode`,
-        [transNo, productCode]
+           AND sale_detail_id = $2
+         RETURNING transno, sale_detail_id`,
+        [transNo, saleDetailId]
       );
       if (result.rowCount === 0) {
         await client.query("ROLLBACK");
