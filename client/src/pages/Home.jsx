@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Navigate, Link } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
+import { getAccessibleReports } from '../reportAccess'
 
 function Home() {
   const { user, loading, logout } = useAuth()
@@ -45,6 +46,7 @@ function Home() {
   const canAddSales =
     user.role_name === 'Superadmin' ||
     user.permissions?.includes('sales.add')
+  const canViewReports = getAccessibleReports(user).length > 0
 
   const modules = [
     { name: 'Customer', icon: '👥', target: '/customers' },
@@ -63,7 +65,7 @@ function Home() {
     ...(canViewSales || canAddSales
       ? [{ name: 'Sales', icon: '📈', target: '/sales' }]
       : []),
-    { name: 'Reports', icon: '📊', target: '#reports' },
+    ...(canViewReports ? [{ name: 'Reports', icon: '📊', target: '/reports' }] : []),
   ]
 
   const actions = [
@@ -85,7 +87,7 @@ function Home() {
     ...(canViewSales || canAddSales
       ? [{ name: 'Sales List', icon: '📈', target: '/sales' }]
       : []),
-    { name: 'Reports', icon: '📊', target: '#reports' },
+    ...(canViewReports ? [{ name: 'Reports', icon: '📊', target: '/reports' }] : []),
     ...(isAdmin
       ? [{ name: 'Manage Users', icon: '🔐', target: '/users' }]
       : []),
