@@ -20,6 +20,9 @@ let exhaustedTransactionNumbers = false;
 let connectionCount = 0;
 let detailRows = [];
 let noHistoricalPrice = false;
+let currentUnitPrice = 12.5;
+let currentPriceEffectiveDate = "2026-01-01";
+let nextSaleDetailId = 1;
 
 const database = {
   async query(sql, values = []) {
@@ -65,7 +68,7 @@ const database = {
           salesperson_name: "Sam Seller",
           line_item_count: detailRows.length,
           sales_total: detailRows.reduce(
-            (total, detail) => total + Number((detail.quantity * 12.5).toFixed(2)),
+            (total, detail) => total + Number((detail.quantity * detail.unitprice).toFixed(2)),
             0,
           ),
           total_is_complete: true,
@@ -79,9 +82,7 @@ const database = {
         rows: detailRows.map((detail) => ({
           ...detail,
           product_description: "Demo Product",
-          unitprice: 12.5,
-          price_effdate: "2026-01-01",
-          line_amount: Number((detail.quantity * 12.5).toFixed(2)),
+          line_amount: Number((detail.quantity * detail.unitprice).toFixed(2)),
         })),
         rowCount: detailRows.length,
       };
@@ -140,22 +141,24 @@ const database = {
 
         if (sql.includes("FROM public.pricehist")) {
           return !noHistoricalPrice && values[0] === "D90001"
-            ? { rows: [{ unitprice: 12.5, effdate: "2026-01-01" }], rowCount: 1 }
+            ? {
+              rows: [{
+                unitprice: currentUnitPrice,
+                effdate: currentPriceEffectiveDate,
+              }],
+              rowCount: 1,
+            }
             : { rows: [], rowCount: 0 };
         }
 
         if (sql.includes("INSERT INTO public.salesdetail")) {
-          if (detailRows.some((detail) => (
-            detail.transno === values[0] && detail.prodcode === values[1]
-          ))) {
-            const error = new Error("duplicate sale item");
-            error.code = "23505";
-            throw error;
-          }
           const detail = {
             transno: values[0],
+            sale_detail_id: String(nextSaleDetailId++),
             prodcode: values[1],
             quantity: values[2],
+            unitprice: values[3],
+            price_effdate: values[4],
           };
           detailRows.push(detail);
           return { rows: [detail], rowCount: 1 };
@@ -163,7 +166,7 @@ const database = {
 
         if (sql.includes("UPDATE public.salesdetail")) {
           const detail = detailRows.find((row) => (
-            row.transno === values[0] && row.prodcode === values[1]
+            row.transno === values[0] && row.sale_detail_id === values[1]
           ));
           if (!detail) return { rows: [], rowCount: 0 };
           detail.quantity = values[2];
@@ -172,7 +175,7 @@ const database = {
 
         if (sql.includes("DELETE FROM public.salesdetail")) {
           const index = detailRows.findIndex((row) => (
-            row.transno === values[0] && row.prodcode === values[1]
+            row.transno === values[0] && row.sale_detail_id === values[1]
           ));
           if (index < 0) return { rows: [], rowCount: 0 };
           const [detail] = detailRows.splice(index, 1);
@@ -294,6 +297,8 @@ test("sale detail options return active products priced on the transaction date"
 
 test("sale detail add, edit, and delete enforce permissions and keep parent association", async () => {
     detailRows = [];
+    currentUnitPrice = 12.5;
+    currentPriceEffectiveDate = "2026-01-01";
     const denied = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
       method: "POST",
       headers: {
@@ -315,10 +320,11 @@ test("sale detail add, edit, and delete enforce permissions and keep parent asso
     const added = await add.json();
     assert.equal(add.status, 201);
     assert.equal(added.detail.transno, "TR000001");
+    assert.ok(added.detail.sale_detail_id);
     assert.equal(added.detail.prodcode, "D90001");
     assert.equal(added.detail.unitprice, 12.5);
 
-    const edit = await fetch(`${baseUrl}/api/sales/TR000001/details/D90001`, {
+    const edit = await fetch(`${baseUrl}/api/sales/TR000001/details/${added.detail.sale_detail_id}`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -330,6 +336,7 @@ test("sale detail add, edit, and delete enforce permissions and keep parent asso
     assert.equal(edit.status, 200);
     assert.equal(edited.detail.quantity, 4);
     assert.equal(edited.detail.transno, "TR000001");
+    assert.equal(edited.detail.unitprice, 12.5);
 
     const refreshedDetails = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
       headers: { "x-user-id": "details-manager" },
@@ -338,13 +345,13 @@ test("sale detail add, edit, and delete enforce permissions and keep parent asso
     assert.equal(refreshed.details[0].line_amount, 50);
     assert.equal(refreshed.sale.sales_total, 50);
 
-    const deniedRemove = await fetch(`${baseUrl}/api/sales/TR000001/details/D90001`, {
+    const deniedRemove = await fetch(`${baseUrl}/api/sales/TR000001/details/${added.detail.sale_detail_id}`, {
       method: "DELETE",
       headers: { "x-user-id": "details-viewer" },
     });
     assert.equal(deniedRemove.status, 403);
 
-    const remove = await fetch(`${baseUrl}/api/sales/TR000001/details/D90001`, {
+    const remove = await fetch(`${baseUrl}/api/sales/TR000001/details/${added.detail.sale_detail_id}`, {
       method: "DELETE",
       headers: { "x-user-id": "details-manager" },
     });
@@ -352,7 +359,7 @@ test("sale detail add, edit, and delete enforce permissions and keep parent asso
     assert.deepEqual(detailRows, []);
   });
 
-test("sale detail mutations reject invalid quantities, missing parents, duplicate products, and missing prices", async () => {
+test("sale detail mutations reject invalid quantities, missing parents, and missing prices", async () => {
     detailRows = [];
     const headers = {
       "Content-Type": "application/json",
@@ -381,13 +388,6 @@ test("sale detail mutations reject invalid quantities, missing parents, duplicat
     });
     assert.equal(add.status, 201);
 
-    const duplicate = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ prodCode: "D90001", quantity: 1 }),
-    });
-    assert.equal(duplicate.status, 409);
-
     noHistoricalPrice = true;
     const noPrice = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
       method: "POST",
@@ -397,6 +397,86 @@ test("sale detail mutations reject invalid quantities, missing parents, duplicat
     noHistoricalPrice = false;
     assert.equal(noPrice.status, 400);
   detailRows = [];
+});
+
+test("the same product can be added as separate price snapshots and totals use each snapshot", async () => {
+  detailRows = [];
+  currentUnitPrice = 150;
+  currentPriceEffectiveDate = "2026-01-01";
+  const headers = {
+    "Content-Type": "application/json",
+    "x-user-id": "details-manager",
+  };
+
+  const originalResponse = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ prodCode: "D90001", quantity: 2 }),
+  });
+  const original = await originalResponse.json();
+  assert.equal(originalResponse.status, 201);
+  assert.equal(original.detail.unitprice, 150);
+
+  currentUnitPrice = 120;
+  currentPriceEffectiveDate = "2026-06-01";
+  const secondResponse = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ prodCode: "D90001", quantity: 3 }),
+  });
+  const second = await secondResponse.json();
+  assert.equal(secondResponse.status, 201);
+  assert.notEqual(second.detail.sale_detail_id, original.detail.sale_detail_id);
+  assert.equal(second.detail.unitprice, 120);
+  assert.equal(detailRows.length, 2);
+
+  const editResponse = await fetch(
+    `${baseUrl}/api/sales/TR000001/details/${original.detail.sale_detail_id}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ quantity: "4" }),
+    },
+  );
+  const edited = await editResponse.json();
+  assert.equal(editResponse.status, 200);
+  assert.equal(edited.detail.unitprice, 150);
+  assert.equal(edited.detail.price_effdate, "2026-01-01");
+
+  const detailsResponse = await fetch(`${baseUrl}/api/sales/TR000001/details`, {
+    headers: { "x-user-id": "details-manager" },
+  });
+  const details = await detailsResponse.json();
+  assert.deepEqual(
+    details.details.map(({ sale_detail_id, unitprice, line_amount }) => ({
+      sale_detail_id,
+      unitprice,
+      line_amount,
+    })),
+    [
+      {
+        sale_detail_id: original.detail.sale_detail_id,
+        unitprice: 150,
+        line_amount: 600,
+      },
+      {
+        sale_detail_id: second.detail.sale_detail_id,
+        unitprice: 120,
+        line_amount: 360,
+      },
+    ],
+  );
+  assert.equal(details.sale.line_item_count, 2);
+  assert.equal(details.sale.sales_total, 960);
+
+  const removeOriginalResponse = await fetch(
+    `${baseUrl}/api/sales/TR000001/details/${original.detail.sale_detail_id}`,
+    { method: "DELETE", headers: { "x-user-id": "details-manager" } },
+  );
+  assert.equal(removeOriginalResponse.status, 200);
+  assert.deepEqual(detailRows.map((detail) => detail.sale_detail_id), [
+    second.detail.sale_detail_id,
+  ]);
 });
 
 test("sales list returns transactions and supports parameterized search", async () => {

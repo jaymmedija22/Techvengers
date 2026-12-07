@@ -4,7 +4,7 @@ import { useAuth } from '../AuthContext'
 import '../App.css'
 import './SalesList.css'
 
-const API_URL = 'http://localhost:3000/api/sales'
+const API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:3000/api'}/sales`
 const EMPTY_FORM = { salesDate: '', custNo: '', empNo: '' }
 const EMPTY_DETAIL_FORM = { prodCode: '', quantity: '1' }
 
@@ -58,7 +58,7 @@ function SalesList() {
   const [detailSaving, setDetailSaving] = useState(false)
   const [detailError, setDetailError] = useState('')
   const [detailForm, setDetailForm] = useState(EMPTY_DETAIL_FORM)
-  const [editingProductCode, setEditingProductCode] = useState('')
+  const [editingDetailId, setEditingDetailId] = useState('')
   const [editingQuantity, setEditingQuantity] = useState('')
 
   const fetchSales = useCallback(async (signal) => {
@@ -211,7 +211,7 @@ function SalesList() {
     setDetailProducts([])
     setDetailError('')
     setDetailForm(EMPTY_DETAIL_FORM)
-    setEditingProductCode('')
+    setEditingDetailId('')
     setDetailModalOpen(true)
     setDetailLoading(true)
     try {
@@ -260,12 +260,12 @@ function SalesList() {
     }
   }
 
-  async function saveDetailQuantity(prodcode) {
+  async function saveDetailQuantity(detailId) {
     setDetailError('')
     setDetailSaving(true)
     try {
       const response = await fetch(
-        `${API_URL}/${encodeURIComponent(selectedSale.transno)}/details/${encodeURIComponent(prodcode)}`,
+        `${API_URL}/${encodeURIComponent(selectedSale.transno)}/details/${encodeURIComponent(detailId)}`,
         {
           method: 'PATCH',
           credentials: 'include',
@@ -276,7 +276,7 @@ function SalesList() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.message || 'Unable to update the sale item.')
 
-      setEditingProductCode('')
+      setEditingDetailId('')
       setEditingQuantity('')
       await refreshSaleDetails()
       setSuccess(data.message || 'Sale item updated successfully.')
@@ -287,13 +287,13 @@ function SalesList() {
     }
   }
 
-  async function removeDetail(prodcode) {
-    if (!window.confirm(`Remove ${prodcode} from ${selectedSale.transno}?`)) return
+  async function removeDetail(detail) {
+    if (!window.confirm(`Remove line ${detail.sale_detail_id} (${detail.prodcode}) from ${selectedSale.transno}?`)) return
     setDetailError('')
     setDetailSaving(true)
     try {
       const response = await fetch(
-        `${API_URL}/${encodeURIComponent(selectedSale.transno)}/details/${encodeURIComponent(prodcode)}`,
+        `${API_URL}/${encodeURIComponent(selectedSale.transno)}/details/${encodeURIComponent(detail.sale_detail_id)}`,
         { method: 'DELETE', credentials: 'include' },
       )
       const data = await response.json()
@@ -654,13 +654,14 @@ function SalesList() {
                           </td>
                         </tr>
                       ) : saleDetails.map((detail) => (
-                        <tr key={detail.prodcode}>
+                        <tr key={detail.sale_detail_id}>
                           <td>
                             <strong>{detail.product_description || detail.prodcode}</strong>
                             <span className="sales-cell-secondary">{detail.prodcode}</span>
+                            <span className="sales-cell-secondary">Line #{detail.sale_detail_id}</span>
                           </td>
                           <td>
-                            {editingProductCode === detail.prodcode ? (
+                            {editingDetailId === detail.sale_detail_id ? (
                               <input
                                 className="sales-inline-quantity"
                                 type="number"
@@ -669,7 +670,7 @@ function SalesList() {
                                 step="0.01"
                                 value={editingQuantity}
                                 onChange={(event) => setEditingQuantity(event.target.value)}
-                                aria-label={`Quantity for ${detail.prodcode}`}
+                                aria-label={`Quantity for line ${detail.sale_detail_id} (${detail.prodcode})`}
                               />
                             ) : detail.quantity}
                           </td>
@@ -678,12 +679,12 @@ function SalesList() {
                           <td>{formatCurrency(detail.line_amount)}</td>
                           {(canEditDetail || canDeleteDetail) && (
                             <td className="sales-detail-actions">
-                              {editingProductCode === detail.prodcode ? (
+                              {editingDetailId === detail.sale_detail_id ? (
                                 <>
                                   <button
                                     type="button"
                                     className="sales-row-action"
-                                    onClick={() => saveDetailQuantity(detail.prodcode)}
+                                    onClick={() => saveDetailQuantity(detail.sale_detail_id)}
                                     disabled={detailSaving}
                                   >
                                     Save
@@ -691,7 +692,7 @@ function SalesList() {
                                   <button
                                     type="button"
                                     className="sales-row-action sales-row-action-muted"
-                                    onClick={() => setEditingProductCode('')}
+                                    onClick={() => setEditingDetailId('')}
                                     disabled={detailSaving}
                                   >
                                     Cancel
@@ -704,7 +705,7 @@ function SalesList() {
                                       type="button"
                                       className="sales-row-action"
                                       onClick={() => {
-                                        setEditingProductCode(detail.prodcode)
+                                        setEditingDetailId(detail.sale_detail_id)
                                         setEditingQuantity(String(detail.quantity))
                                       }}
                                       disabled={detailSaving}
@@ -716,7 +717,7 @@ function SalesList() {
                                     <button
                                       type="button"
                                       className="sales-row-action sales-row-action-danger"
-                                      onClick={() => removeDetail(detail.prodcode)}
+                                      onClick={() => removeDetail(detail)}
                                       disabled={detailSaving}
                                     >
                                       Remove
@@ -754,9 +755,7 @@ function SalesList() {
                         required
                       >
                         <option value="">Select a product</option>
-                        {detailProducts
-                          .filter((product) => !saleDetails.some((line) => line.prodcode === product.prodcode))
-                          .map((product) => {
+                        {detailProducts.map((product) => {
                             const hasPrice = product.unitprice !== null &&
                               product.unitprice !== undefined
                             return (
@@ -793,8 +792,7 @@ function SalesList() {
                       className="sales-primary-button"
                       disabled={detailSaving || detailProducts.every((product) => (
                         product.unitprice === null ||
-                        product.unitprice === undefined ||
-                        saleDetails.some((line) => line.prodcode === product.prodcode)
+                        product.unitprice === undefined
                       ))}
                     >
                       {detailSaving ? 'Saving…' : 'Add item'}

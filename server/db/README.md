@@ -16,6 +16,20 @@ are updates to the sales row only: detail and payment rows and their foreign
 keys remain unchanged. No existing sales or child rows are deleted or rewritten
 by the migration.
 
+## Sale-detail price snapshots
+
+Migration `0030_salesdetail_price_snapshots.sql` backfills each existing
+sale-detail line from the active price history applicable on its sale date,
+then replaces the `(transno, prodcode)` primary key with a generated
+`sale_detail_id`. It intentionally aborts with sample transaction/product
+codes if any line has no valid historical price; reconcile those rows before
+retrying rather than applying a guessed snapshot. The migration changes only
+the sales-detail schema and its price snapshots; it does not change sales,
+payments, or price history. `vw_sales_line_amounts` and `vw_sales_totals` are
+recreated to calculate amounts and totals from the stored per-line snapshots.
+Multiple lines for the same product in a sale are supported, and quantity
+edits retain the line's saved unit price.
+
 Run `verification/0029_sales_delete_rules.sql` against a non-production
 database with representative sales, details, and payments. It checks the
 installed FK actions and orphan conditions, attempts permanent deletes of
