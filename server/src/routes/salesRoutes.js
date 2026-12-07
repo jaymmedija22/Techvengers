@@ -71,6 +71,81 @@ function isValidDate(value) {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
+function normalizeTransactionNumber(value) {
+  return typeof value === "string" && /^TR\d{6}$/i.test(value)
+    ? value.toUpperCase()
+    : null;
+}
+
+function normalizeProductCode(value) {
+  return typeof value === "string" && /^[A-Z0-9]{1,6}$/i.test(value)
+    ? value.toUpperCase()
+    : null;
+}
+
+function parseQuantity(value) {
+  const raw = typeof value === "number" ? String(value) : value;
+  if (typeof raw !== "string" || !/^\d{1,8}(?:\.\d{1,2})?$/.test(raw.trim())) {
+    return null;
+  }
+
+  const quantity = Number(raw);
+  return Number.isFinite(quantity) && quantity > 0 ? quantity : null;
+}
+
+async function loadActiveSale(client, transNo) {
+  const result = await client.query(
+    `SELECT sales.salesdate
+     FROM public.sales AS sales
+     WHERE sales.transno = $1
+       AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
+     FOR UPDATE`,
+    [transNo]
+  );
+  return result.rows[0] || null;
+}
+
+async function resolveHistoricalPrice(client, productCode, salesDate) {
+  const result = await client.query(
+    `SELECT ph.unitprice, ph.effdate
+     FROM public.pricehist AS ph
+     WHERE ph.prodcode = $1
+       AND ph.effdate <= $2
+       AND ph.is_deleted = FALSE
+     ORDER BY ph.effdate DESC
+     LIMIT 1`,
+    [productCode, salesDate]
+  );
+  return result.rows[0] || null;
+}
+
+function sendTransactionError(res, error, defaultMessage) {
+  if (error.code === "23505") {
+    return res.status(409).json({
+      status: "error",
+      message: "This product is already on the sale.",
+    });
+  }
+  if (error.code === "23503") {
+    return res.status(400).json({
+      status: "error",
+      message: "The selected product is no longer available.",
+    });
+  }
+  if (error.code === "23514" || error.code === "22003" || error.code === "22P02") {
+    return res.status(400).json({
+      status: "error",
+      message: "Enter a valid quantity for the sale item.",
+    });
+  }
+
+  console.error("Sales detail transaction error:", error);
+  return res.status(500).json({
+    status: "error",
+    message: defaultMessage,
+  });
+}
+
 router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
   try {
     const search =
@@ -114,6 +189,342 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
     });
   }
 });
+
+router.get(
+  "/:transno/details/options",
+  requireSalesPermission("sale_details.add"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    if (!transNo) {
+      return res.status(400).json({ status: "error", message: "Invalid transaction number." });
+    }
+
+    try {
+      const result = await pool.query(
+        `SELECT sales.transno, sales.salesdate, product.prodcode,
+                product.description, product.unit, price.unitprice,
+                price.effdate AS price_effdate
+         FROM public.sales AS sales
+         LEFT JOIN public.vw_active_products AS product ON TRUE
+         LEFT JOIN LATERAL (
+           SELECT ph.unitprice, ph.effdate
+           FROM public.pricehist AS ph
+           WHERE ph.prodcode = product.prodcode
+             AND ph.effdate <= sales.salesdate
+             AND ph.is_deleted = FALSE
+           ORDER BY ph.effdate DESC
+           LIMIT 1
+         ) AS price ON TRUE
+         WHERE sales.transno = $1
+           AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
+         ORDER BY product.prodcode`,
+        [transNo]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      return res.json({
+        status: "success",
+        products: result.rows.filter((product) => product.prodcode),
+      });
+    } catch (error) {
+      console.error("Sale detail product options error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve products and historical prices for this sale.",
+      });
+    }
+  }
+);
+
+router.get(
+  "/:transno/details",
+  requireSalesPermission("sale_details.view"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    if (!transNo) {
+      return res.status(400).json({ status: "error", message: "Invalid transaction number." });
+    }
+
+    try {
+      const saleResult = await pool.query(
+        `SELECT totals.transno, totals.salesdate, totals.custno,
+                totals.custname, totals.empno, totals.salesperson_name,
+                totals.line_item_count, totals.sales_total,
+                totals.total_is_complete
+         FROM public.vw_sales_totals AS totals
+         JOIN public.sales AS sales ON sales.transno = totals.transno
+         WHERE totals.transno = $1
+           AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE`,
+        [transNo]
+      );
+
+      if (saleResult.rowCount === 0) {
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      const linesResult = await pool.query(
+        `SELECT transno, prodcode, product_description, quantity,
+                price_effdate, unitprice, line_amount
+         FROM public.vw_sales_line_amounts
+         WHERE transno = $1
+         ORDER BY prodcode`,
+        [transNo]
+      );
+
+      return res.json({
+        status: "success",
+        sale: saleResult.rows[0],
+        details: linesResult.rows,
+      });
+    } catch (error) {
+      console.error("Sale details error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve sale details.",
+      });
+    }
+  }
+);
+
+router.post(
+  "/:transno/details",
+  requireSalesPermission("sale_details.add"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    const productCode = normalizeProductCode(req.body?.prodCode);
+    const quantity = parseQuantity(req.body?.quantity);
+
+    if (!transNo || !productCode || quantity === null) {
+      return res.status(400).json({
+        status: "error",
+        message: "Enter a valid transaction, product, and quantity greater than zero.",
+      });
+    }
+
+    let client;
+    let transactionOpen = false;
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      const sale = await loadActiveSale(client, transNo);
+      if (!sale) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      const productResult = await client.query(
+        `SELECT 1
+         FROM public.product
+         WHERE prodcode = $1
+           AND is_deleted = FALSE`,
+        [productCode]
+      );
+      if (productResult.rowCount === 0) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(400).json({
+          status: "error",
+          message: "Select an active product.",
+        });
+      }
+
+      const price = await resolveHistoricalPrice(client, productCode, sale.salesdate);
+      if (!price) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(400).json({
+          status: "error",
+          message: "No active price history exists for this product on the sale date.",
+        });
+      }
+
+      const result = await client.query(
+        `INSERT INTO public.salesdetail (transno, prodcode, quantity)
+         VALUES ($1, $2, $3)
+         RETURNING transno, prodcode, quantity`,
+        [transNo, productCode, quantity]
+      );
+
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return res.status(201).json({
+        status: "success",
+        message: "Sale item added successfully.",
+        detail: { ...result.rows[0], ...price },
+      });
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          console.error("Sale detail rollback error:", rollbackError);
+        }
+      }
+      return sendTransactionError(res, error, "Unable to add the sale item.");
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
+
+router.patch(
+  "/:transno/details/:prodcode",
+  requireSalesPermission("sale_details.edit"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    const productCode = normalizeProductCode(req.params.prodcode);
+    const quantity = parseQuantity(req.body?.quantity);
+
+    if (!transNo || !productCode || quantity === null) {
+      return res.status(400).json({
+        status: "error",
+        message: "Enter a valid transaction, product, and quantity greater than zero.",
+      });
+    }
+
+    let client;
+    let transactionOpen = false;
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      const sale = await loadActiveSale(client, transNo);
+      if (!sale) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      const price = await resolveHistoricalPrice(client, productCode, sale.salesdate);
+      if (!price) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(400).json({
+          status: "error",
+          message: "No active price history exists for this product on the sale date.",
+        });
+      }
+
+      const result = await client.query(
+        `UPDATE public.salesdetail
+         SET quantity = $3
+         WHERE transno = $1
+           AND prodcode = $2
+         RETURNING transno, prodcode, quantity`,
+        [transNo, productCode, quantity]
+      );
+      if (result.rowCount === 0) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(404).json({
+          status: "error",
+          message: "The sale item was not found.",
+        });
+      }
+
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return res.json({
+        status: "success",
+        message: "Sale item updated successfully.",
+        detail: { ...result.rows[0], ...price },
+      });
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          console.error("Sale detail rollback error:", rollbackError);
+        }
+      }
+      return sendTransactionError(res, error, "Unable to update the sale item.");
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
+
+router.delete(
+  "/:transno/details/:prodcode",
+  requireSalesPermission("sale_details.delete"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    const productCode = normalizeProductCode(req.params.prodcode);
+    if (!transNo || !productCode) {
+      return res.status(400).json({ status: "error", message: "Invalid transaction or product." });
+    }
+
+    let client;
+    let transactionOpen = false;
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      if (!(await loadActiveSale(client, transNo))) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      const result = await client.query(
+        `DELETE FROM public.salesdetail
+         WHERE transno = $1
+           AND prodcode = $2
+         RETURNING transno, prodcode`,
+        [transNo, productCode]
+      );
+      if (result.rowCount === 0) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(404).json({
+          status: "error",
+          message: "The sale item was not found.",
+        });
+      }
+
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return res.json({
+        status: "success",
+        message: "Sale item removed successfully.",
+      });
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          console.error("Sale detail rollback error:", rollbackError);
+        }
+      }
+      return sendTransactionError(res, error, "Unable to remove the sale item.");
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
 
 router.get(
   "/options",
