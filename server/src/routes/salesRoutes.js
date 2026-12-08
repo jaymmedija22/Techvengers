@@ -4,6 +4,7 @@ const pool = require("../config/database");
 const router = express.Router();
 
 function requireSalesPermission(rightCode) {
+  const rightCodes = Array.isArray(rightCode) ? rightCode : [rightCode];
   return async function authorizeSalesRequest(req, res, next) {
     if (!req.session?.user?.userid) {
       return res.status(401).json({
@@ -36,16 +37,16 @@ function requireSalesPermission(rightCode) {
           `SELECT 1
            FROM public.user_permission
            WHERE user_id = $1
-             AND right_code = $2
+             AND right_code = ANY($2::VARCHAR[])
              AND is_deleted = FALSE
            LIMIT 1`,
-          [account.userid, rightCode]
+          [account.userid, rightCodes]
         );
 
         if (permissionResult.rowCount === 0) {
           return res.status(403).json({
             status: "error",
-            message: `You do not have permission to perform this sales action (${rightCode}).`,
+            message: `You do not have permission to perform this sales action (${rightCodes.join(" or ")}).`,
           });
         }
       }
@@ -97,6 +98,25 @@ function parseQuantity(value) {
 
   const quantity = Number(raw);
   return Number.isFinite(quantity) && quantity > 0 ? quantity : null;
+}
+
+function parsePaymentCents(value) {
+  const raw = typeof value === "number" ? String(value) : value;
+  if (typeof raw !== "string" || !/^\d{1,8}(?:\.\d{1,2})?$/.test(raw.trim())) {
+    return null;
+  }
+
+  const [whole, fraction = ""] = raw.trim().split(".");
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
+}
+
+function decimalToCents(value) {
+  if (value === null || value === undefined) return null;
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
+  if (!match) return null;
+  const cents = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
+  return Number.isSafeInteger(cents) ? cents : null;
 }
 
 async function loadActiveSale(client, transNo) {
@@ -192,6 +212,68 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
     return res.status(500).json({
       status: "error",
       message: "Unable to retrieve sales transactions.",
+    });
+  }
+});
+
+router.get("/stats", requireSalesPermission("sales.view"), async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        (
+          SELECT COUNT(*)::int
+          FROM public.vw_sales_transaction_balances AS balances
+          JOIN public.sales AS sales ON sales.transno = balances.transno
+          WHERE COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+            AND balances.balance_is_complete
+            AND balances.outstanding_balance > 0
+        ) AS open_orders,
+        (
+          SELECT COALESCE(SUM(totals.sales_total), 0)::numeric(14, 2)
+          FROM public.vw_sales_totals AS totals
+          JOIN public.sales AS sales ON sales.transno = totals.transno
+          WHERE sales.salesdate >= date_trunc('month', CURRENT_DATE)::date
+            AND sales.salesdate <
+                (date_trunc('month', CURRENT_DATE) + interval '1 month')::date
+            AND COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+            AND totals.total_is_complete
+        ) AS revenue_mtd,
+        (
+          SELECT COUNT(*)::int
+          FROM public.sales AS sales
+          WHERE COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+        ) AS non_deleted_transactions,
+        (
+          SELECT COALESCE(SUM(totals.sales_total), 0)::numeric(16, 2)
+          FROM public.vw_sales_totals AS totals
+          JOIN public.sales AS sales ON sales.transno = totals.transno
+          WHERE sales.salesdate >= DATE '2010-01-01'
+            AND COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+            AND totals.total_is_complete
+        ) AS revenue_all_time
+    `);
+
+    return res.json({
+      status: "success",
+      stats: result.rows[0],
+    });
+  } catch (error) {
+    console.error("Sales stats error:", error);
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to retrieve sales totals.",
     });
   }
 });
@@ -524,6 +606,190 @@ router.delete(
     }
   }
 );
+
+router.get(
+  "/:transno/payments",
+  requireSalesPermission(["payment.view", "payment.add"]),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    if (!transNo) {
+      return res.status(400).json({ status: "error", message: "Invalid transaction number." });
+    }
+
+    try {
+      const balanceResult = await pool.query(
+        `SELECT balances.transno, balances.salesdate, balances.custno,
+                balances.custname, balances.sales_total,
+                balances.sales_total_is_complete, balances.payment_count,
+                balances.payments_received, balances.outstanding_balance,
+                balances.balance_is_complete
+         FROM public.vw_sales_transaction_balances AS balances
+         JOIN public.sales AS sales ON sales.transno = balances.transno
+         WHERE balances.transno = $1
+           AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE`,
+        [transNo]
+      );
+
+      if (balanceResult.rowCount === 0) {
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      const paymentsResult = await pool.query(
+        `SELECT orno, paydate, amount, transno
+         FROM public.payment
+         WHERE transno = $1
+         ORDER BY paydate DESC NULLS LAST, orno DESC`,
+        [transNo]
+      );
+
+      return res.json({
+        status: "success",
+        sale: balanceResult.rows[0],
+        payments: paymentsResult.rows,
+      });
+    } catch (error) {
+      console.error("Sale payments error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve transaction payments.",
+      });
+    }
+  }
+);
+
+router.post(
+  "/:transno/payments",
+  requireSalesPermission("payment.add"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    const payDate = typeof req.body?.payDate === "string" ? req.body.payDate.trim() : "";
+    const amountCents = parsePaymentCents(req.body?.amount);
+
+    if (!transNo || !isValidDate(payDate) || amountCents === null) {
+      return res.status(400).json({
+        status: "error",
+        message: "Enter a valid transaction, payment date, and positive amount up to two decimal places.",
+      });
+    }
+
+    let client;
+    let transactionOpen = false;
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transactionOpen = true;
+
+      const sale = await loadActiveSale(client, transNo);
+      if (!sale) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(404).json({
+          status: "error",
+          message: "The sale was not found or is no longer available.",
+        });
+      }
+
+      const balanceResult = await client.query(
+        `SELECT sales_total, sales_total_is_complete,
+                payments_received, outstanding_balance, balance_is_complete,
+                CURRENT_DATE::TEXT AS today
+         FROM public.vw_sales_transaction_balances
+         WHERE transno = $1`,
+        [transNo]
+      );
+      const balance = balanceResult.rows[0];
+      if (!balance || !balance.balance_is_complete) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(409).json({
+          status: "error",
+          message: "This transaction has an incomplete sales or payment balance and cannot accept a payment.",
+        });
+      }
+
+      if (payDate < String(sale.salesdate).slice(0, 10) || payDate > balance.today) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(400).json({
+          status: "error",
+          message: "Payment date must be on or after the sales date and cannot be in the future.",
+        });
+      }
+
+      const outstandingCents = decimalToCents(balance.outstanding_balance);
+      if (outstandingCents === null || amountCents > outstandingCents) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        return res.status(400).json({
+          status: "error",
+          message: "Payment amount cannot exceed the transaction's outstanding balance.",
+        });
+      }
+
+      const result = await client.query(
+        `INSERT INTO public.payment (paydate, amount, transno)
+         VALUES ($1, $2, $3)
+         RETURNING orno, paydate, amount, transno`,
+        [payDate, (amountCents / 100).toFixed(2), transNo]
+      );
+      const updatedBalanceResult = await client.query(
+        `SELECT sales_total, sales_total_is_complete,
+                payments_received, outstanding_balance, balance_is_complete
+         FROM public.vw_sales_transaction_balances
+         WHERE transno = $1`,
+        [transNo]
+      );
+
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return res.status(201).json({
+        status: "success",
+        message: `Payment ${result.rows[0].orno} recorded successfully.`,
+        payment: result.rows[0],
+        balance: updatedBalanceResult.rows[0],
+      });
+    } catch (error) {
+      if (transactionOpen) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          console.error("Payment rollback error:", rollbackError);
+        }
+      }
+
+      if (error.code === "23505") {
+        return res.status(409).json({
+          status: "error",
+          message: "The receipt number could not be uniquely saved. Please retry.",
+        });
+      }
+      if (error.code === "23503") {
+        return res.status(404).json({
+          status: "error",
+          message: "The sale is no longer available for payment.",
+        });
+      }
+      if (error.code === "22001" || error.code === "22003" || error.code === "22P02") {
+        return res.status(400).json({
+          status: "error",
+          message: "Enter a valid payment amount and date.",
+        });
+      }
+
+      console.error("Record payment error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to record the payment.",
+      });
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
+
 
 router.get(
   "/options",

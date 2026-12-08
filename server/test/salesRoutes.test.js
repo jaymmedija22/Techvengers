@@ -14,6 +14,9 @@ const permissions = new Map([
     "sale_details.edit",
     "sale_details.delete",
   ])],
+  ["payment-viewer", new Set(["payment.view"])],
+  ["payment-recorder", new Set(["payment.view", "payment.add"])],
+  ["payment-add-only", new Set(["payment.add"])],
 ]);
 let duplicateTransactionNumber = false;
 let exhaustedTransactionNumbers = false;
@@ -23,6 +26,28 @@ let noHistoricalPrice = false;
 let currentUnitPrice = 12.5;
 let currentPriceEffectiveDate = "2026-01-01";
 let nextSaleDetailId = 1;
+let paymentRows = [];
+let paymentSalesTotal = 100;
+let incompletePaymentBalance = false;
+let nextReceiptNumber = 159;
+
+function getPaymentBalance(transno) {
+  const received = paymentRows
+    .filter((payment) => payment.transno === transno)
+    .reduce((total, payment) => total + Number(payment.amount), 0);
+  return {
+    transno,
+    salesdate: "2026-12-02",
+    custno: "C0001",
+    custname: "Acme",
+    sales_total: paymentSalesTotal,
+    sales_total_is_complete: !incompletePaymentBalance,
+    payment_count: paymentRows.filter((payment) => payment.transno === transno).length,
+    payments_received: incompletePaymentBalance ? null : received,
+    outstanding_balance: incompletePaymentBalance ? null : paymentSalesTotal - received,
+    balance_is_complete: !incompletePaymentBalance,
+  };
+}
 
 const database = {
   async query(sql, values = []) {
@@ -38,7 +63,10 @@ const database = {
     }
 
     if (sql.includes("FROM public.user_permission")) {
-      const allowed = permissions.get(values[0])?.has(values[1]) || false;
+      const requestedRights = Array.isArray(values[1]) ? values[1] : [values[1]];
+      const allowed = requestedRights.some((right) => (
+        permissions.get(values[0])?.has(right) || false
+      ));
       return { rows: allowed ? [{ allowed: 1 }] : [], rowCount: allowed ? 1 : 0 };
     }
 
@@ -75,6 +103,21 @@ const database = {
         }],
         rowCount: 1,
       };
+    }
+
+    if (sql.includes("FROM public.vw_sales_transaction_balances AS balances")) {
+      return {
+        rows: values[0] === "TR000001" ? [getPaymentBalance(values[0])] : [],
+        rowCount: values[0] === "TR000001" ? 1 : 0,
+      };
+    }
+
+    if (sql.includes("FROM public.payment")) {
+      const rows = paymentRows
+        .filter((payment) => payment.transno === values[0])
+        .sort((left, right) => right.paydate.localeCompare(left.paydate))
+        .map((payment) => ({ ...payment }));
+      return { rows, rowCount: rows.length };
     }
 
     if (sql.includes("FROM public.vw_sales_line_amounts")) {
@@ -131,6 +174,29 @@ const database = {
           return values[0] === "TR000001"
             ? { rows: [{ salesdate: "2026-12-02" }], rowCount: 1 }
             : { rows: [], rowCount: 0 };
+        }
+
+        if (sql.includes("FROM public.vw_sales_transaction_balances")) {
+          return {
+            rows: values[0] === "TR000001"
+              ? [{
+                ...getPaymentBalance(values[0]),
+                today: "2026-12-07",
+              }]
+              : [],
+            rowCount: values[0] === "TR000001" ? 1 : 0,
+          };
+        }
+
+        if (sql.includes("INSERT INTO public.payment")) {
+          const payment = {
+            orno: `OR${String(nextReceiptNumber++).padStart(6, "0")}`,
+            paydate: values[0],
+            amount: values[1],
+            transno: values[2],
+          };
+          paymentRows.push(payment);
+          return { rows: [payment], rowCount: 1 };
         }
 
         if (sql.includes("FROM public.product")) {
@@ -616,4 +682,150 @@ test("sale creation reports when the transaction number range is exhausted", asy
 
   assert.equal(response.status, 409);
   assert.match(data.message, /range is exhausted/);
+});
+
+test("payment history requires payment.view and returns transaction balance details", async () => {
+  paymentRows = [{
+    orno: "OR000158",
+    paydate: "2026-12-03",
+    amount: "25.00",
+    transno: "TR000001",
+  }];
+  paymentSalesTotal = 100;
+  incompletePaymentBalance = false;
+
+  const anonymous = await fetch(`${baseUrl}/api/sales/TR000001/payments`);
+  const denied = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    headers: { "x-user-id": "sales-viewer" },
+  });
+  const response = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    headers: { "x-user-id": "payment-viewer" },
+  });
+  const data = await response.json();
+
+  assert.equal(anonymous.status, 401);
+  assert.equal(denied.status, 403);
+  assert.equal(response.status, 200);
+  assert.equal(data.sale.sales_total, 100);
+  assert.equal(data.sale.payments_received, 25);
+  assert.equal(data.sale.outstanding_balance, 75);
+  assert.deepEqual(data.payments.map((payment) => payment.orno), ["OR000158"]);
+
+  const addOnlyView = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    headers: { "x-user-id": "payment-add-only" },
+  });
+  assert.equal(addOnlyView.status, 200);
+});
+
+test("payment recording stores a linked receipt and recalculates the outstanding balance", async () => {
+  paymentRows = [];
+  paymentSalesTotal = 100;
+  incompletePaymentBalance = false;
+  nextReceiptNumber = 159;
+  const headers = {
+    "Content-Type": "application/json",
+    "x-user-id": "payment-recorder",
+  };
+
+  const response = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ payDate: "2026-12-03", amount: "40.25" }),
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(data.payment.orno, "OR000159");
+  assert.equal(data.payment.transno, "TR000001");
+  assert.equal(data.payment.paydate, "2026-12-03");
+  assert.equal(Number(data.payment.amount), 40.25);
+  assert.equal(Number(data.balance.payments_received), 40.25);
+  assert.equal(Number(data.balance.outstanding_balance), 59.75);
+  assert.equal(paymentRows.length, 1);
+
+  const cumulativeOverpayment = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ payDate: "2026-12-04", amount: "59.76" }),
+  });
+  assert.equal(cumulativeOverpayment.status, 400);
+  assert.equal(paymentRows.length, 1);
+});
+
+test("payment recording enforces permission and validates amount and date", async () => {
+  paymentRows = [];
+  paymentSalesTotal = 100;
+  incompletePaymentBalance = false;
+  const anonymous = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ payDate: "2026-12-03", amount: "10.00" }),
+  });
+  const denied = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-user-id": "payment-viewer",
+    },
+    body: JSON.stringify({ payDate: "2026-12-03", amount: "10.00" }),
+  });
+  assert.equal(anonymous.status, 401);
+  assert.equal(denied.status, 403);
+
+  const invalidCases = [
+    { payDate: "2026-12-03", amount: "0" },
+    { payDate: "2026-12-03", amount: "-1" },
+    { payDate: "2026-12-03", amount: "1.001" },
+    { payDate: "2026-02-30", amount: "1.00" },
+    { payDate: "2026-12-01", amount: "1.00" },
+    { payDate: "2026-12-08", amount: "1.00" },
+  ];
+  for (const body of invalidCases) {
+    const response = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-id": "payment-recorder",
+      },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(paymentRows, []);
+});
+
+test("payment recording rejects overpayment, incomplete balances, and missing sales", async () => {
+  paymentRows = [];
+  paymentSalesTotal = 100;
+  incompletePaymentBalance = false;
+  const headers = {
+    "Content-Type": "application/json",
+    "x-user-id": "payment-recorder",
+  };
+
+  const overpayment = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ payDate: "2026-12-03", amount: "100.01" }),
+  });
+  const overpaymentData = await overpayment.json();
+  assert.equal(overpayment.status, 400);
+  assert.match(overpaymentData.message, /outstanding balance/);
+
+  incompletePaymentBalance = true;
+  const incomplete = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ payDate: "2026-12-03", amount: "10.00" }),
+  });
+  assert.equal(incomplete.status, 409);
+  incompletePaymentBalance = false;
+
+  const missingSale = await fetch(`${baseUrl}/api/sales/TR999999/payments`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ payDate: "2026-12-03", amount: "10.00" }),
+  });
+  assert.equal(missingSale.status, 404);
+  assert.deepEqual(paymentRows, []);
 });

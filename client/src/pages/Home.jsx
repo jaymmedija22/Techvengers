@@ -1,11 +1,58 @@
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Navigate, Link } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
+import { getAccessibleReports } from '../reportAccess'
 
 function Home() {
   const { user, loading, logout } = useAuth()
   const [error, setError] = useState('')
+  const [customerStats, setCustomerStats] = useState(null)
+  const [productStats, setProductStats] = useState(null)
+  const [salesStats, setSalesStats] = useState(null)
+
+  useEffect(() => {
+    if (!user) return
+
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
+
+    async function fetchStats(path) {
+      const response = await fetch(`${apiUrl}/${path}/stats`, {
+        credentials: 'include',
+      })
+      const contentType = response.headers.get('content-type') || ''
+      if (!contentType.includes('application/json')) {
+        throw new Error(`${path} totals service returned an invalid response.`)
+      }
+
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || `Unable to retrieve ${path} totals.`)
+      }
+
+      return data.stats
+    }
+
+    async function fetchDashboardStats() {
+      const results = await Promise.allSettled([
+        fetchStats('customers'),
+        fetchStats('products'),
+        fetchStats('sales'),
+      ])
+      const [customers, products, sales] = results
+
+      if (customers.status === 'fulfilled') setCustomerStats(customers.value)
+      if (products.status === 'fulfilled') setProductStats(products.value)
+      if (sales.status === 'fulfilled') setSalesStats(sales.value)
+
+      const failures = results
+        .filter((result) => result.status === 'rejected')
+        .map((result) => result.reason.message)
+      setError(failures.join(' '))
+    }
+
+    fetchDashboardStats()
+  }, [user])
 
   async function handleLogout() {
     try {
@@ -45,6 +92,7 @@ function Home() {
   const canAddSales =
     user.role_name === 'Superadmin' ||
     user.permissions?.includes('sales.add')
+  const canViewReports = getAccessibleReports(user).length > 0
 
   const modules = [
     { name: 'Customer', icon: '👥', target: '/customers' },
@@ -63,7 +111,7 @@ function Home() {
     ...(canViewSales || canAddSales
       ? [{ name: 'Sales', icon: '📈', target: '/sales' }]
       : []),
-    { name: 'Reports', icon: '📊', target: '#reports' },
+    ...(canViewReports ? [{ name: 'Reports', icon: '📊', target: '/reports' }] : []),
   ]
 
   const actions = [
@@ -85,7 +133,7 @@ function Home() {
     ...(canViewSales || canAddSales
       ? [{ name: 'Sales List', icon: '📈', target: '/sales' }]
       : []),
-    { name: 'Reports', icon: '📊', target: '#reports' },
+    ...(canViewReports ? [{ name: 'Reports', icon: '📊', target: '/reports' }] : []),
     ...(isAdmin
       ? [{ name: 'Manage Users', icon: '🔐', target: '/users' }]
       : []),
@@ -181,32 +229,40 @@ function Home() {
             <div className="dashboard-stat-card">
               <div className="stat-details">
                 <span>Total Customers</span>
-                <strong>4</strong>
-                <small>1 Inactive</small>
+                <strong>{customerStats?.total ?? '—'}</strong>
+                <small>{customerStats ? `${customerStats.deleted} Inactive` : 'Loading...'}</small>
               </div>
             </div>
 
             <div className="dashboard-stat-card">
               <div className="stat-details">
                 <span>Products</span>
-                <strong>386</strong>
-                <small>5 new this week</small>
+                <strong>{productStats?.active ?? '—'}</strong>
+                <small>Active products</small>
               </div>
             </div>
 
             <div className="dashboard-stat-card">
               <div className="stat-details">
-                <span>Open Orders</span>
-                <strong>94</strong>
-                <small>8% vs last week</small>
+                <span>Sales Transactions</span>
+                <strong>{salesStats?.non_deleted_transactions ?? '—'}</strong>
+                <small>Non-deleted transactions</small>
               </div>
             </div>
 
             <div className="dashboard-stat-card">
               <div className="stat-details">
-                <span>Revenue (MTD)</span>
-                <strong>$84.2K</strong>
-                <small>18% vs last week</small>
+                <span>Revenue (Since 2010)</span>
+                <strong>
+                  {salesStats
+                    ? new Intl.NumberFormat('en-US', {
+                        style: 'currency',
+                        currency: 'USD',
+                        maximumFractionDigits: 2,
+                      }).format(Number(salesStats.revenue_all_time))
+                    : '—'}
+                </strong>
+                <small>Complete sales totals</small>
               </div>
             </div>
 
