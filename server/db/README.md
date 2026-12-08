@@ -38,11 +38,17 @@ unreferenced sale can be deleted. Synthetic deletion scenarios run against
 temporary tables, and the script rolls back all changes. The script does not
 add application/API routes.
 
-## Audit log viewer query
+## Superadmin audit log viewer
 
-`queries/audit_log_viewer.sql` is a read-only, parameterized PostgreSQL query
-for retrieving audit events with actor and affected-user details, action
-descriptions, and module names. Pass parameters in this order:
+The read-only Superadmin viewer is available at `/audit-logs`; its API is
+`GET /api/audit-logs` and `GET /api/audit-logs/options`. The API checks the
+current active database role on every request and rejects users other than
+Superadmins. The entries endpoint supports actor user ID, action, module,
+inclusive start date, inclusive end date, free-text search, and bounded
+pagination. It never writes to the audit table.
+
+The shared query in `queries/audit_log_viewer.sql` documents the underlying
+read model. Its parameters are:
 
 1. Actor user ID (`integer`, optional)
 2. Action (`text`, optional; for example, `GRANTED` or `REVOKED`)
@@ -65,9 +71,10 @@ left joins preserve audit events if catalogue data is later unavailable.
 Migration `0028_audit_log_viewer_indexes.sql` adds indexes for time-range,
 actor, and right/module filtering.
 
-The query is intended to be called by the authorized Superadmin viewer; the
-calling API must enforce authentication and authorization. The SELECT itself
-does not grant access to users.
+The current `audit_log` table contains permission grants and revocations only.
+The viewer labels the audited right and its module as the activity details;
+it does not imply that unrelated application activities are recorded. The
+query itself does not grant access to users; API authorization is mandatory.
 
 ## HR index review
 
