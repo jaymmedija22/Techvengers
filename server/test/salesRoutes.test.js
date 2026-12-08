@@ -30,6 +30,9 @@ let currentPriceEffectiveDate = "2026-01-01";
 let nextSaleDetailId = 1;
 let paymentRows = [];
 let paymentSalesTotal = 100;
+let paymentSaleDate = "2026-12-02";
+let paymentToday = "2026-12-07";
+let activeSaleDateQuery = "";
 let incompletePaymentBalance = false;
 let nextReceiptNumber = 159;
 let saleIsDeleted = false;
@@ -103,7 +106,10 @@ const database = {
       };
     }
 
-    if (sql.includes("SELECT sales.transno, sales.salesdate, sales.custno")) {
+    if (
+      sql.includes("SELECT sales.transno, sales.salesdate::TEXT AS salesdate")
+      && sql.includes("sales.custno, customer.custname")
+    ) {
       return {
         rows: values[0]
           ? [{ transno: "TR000002", is_deleted: true, deleted_at: "2026-12-08T10:00:00.000Z" }]
@@ -112,7 +118,10 @@ const database = {
       };
     }
 
-    if (sql.includes("SELECT sales.transno, sales.salesdate, sales.custno")) {
+    if (
+      sql.includes("SELECT sales.transno, sales.salesdate::TEXT AS salesdate")
+      && sql.includes("sales.custno, customer.custname")
+    ) {
       return {
         rows: [{
           transno: "TR000001",
@@ -271,8 +280,9 @@ const database = {
         }
 
         if (sql.includes("FROM public.sales") && sql.includes("FOR UPDATE")) {
+          activeSaleDateQuery = sql;
           return values[0] === "TR000001" && !saleIsDeleted
-            ? { rows: [{ salesdate: "2026-12-02" }], rowCount: 1 }
+            ? { rows: [{ salesdate: paymentSaleDate }], rowCount: 1 }
             : { rows: [], rowCount: 0 };
         }
 
@@ -281,7 +291,7 @@ const database = {
             rows: values[0] === "TR000001"
               ? [{
                 ...getPaymentBalance(values[0]),
-                today: "2026-12-07",
+                today: paymentToday,
               }]
               : [],
             rowCount: values[0] === "TR000001" ? 1 : 0,
@@ -994,6 +1004,32 @@ test("payment recording stores a linked receipt and recalculates the outstanding
   });
   assert.equal(cumulativeOverpayment.status, 400);
   assert.equal(paymentRows.length, 1);
+});
+
+test("payment dated today is accepted for a sale dated two days earlier", async () => {
+  paymentRows = [];
+  paymentSaleDate = "2026-12-06";
+  paymentToday = "2026-12-08";
+
+  const response = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-user-id": "payment-recorder",
+    },
+    body: JSON.stringify({ payDate: "2026-12-08", amount: "10.00" }),
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(data.payment.paydate, "2026-12-08");
+  assert.match(
+    activeSaleDateQuery,
+    /sales\.salesdate::TEXT AS salesdate/i
+  );
+  paymentRows = [];
+  paymentSaleDate = "2026-12-02";
+  paymentToday = "2026-12-07";
 });
 
 test("payment recording enforces permission and validates amount and date", async () => {
