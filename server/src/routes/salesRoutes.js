@@ -121,7 +121,7 @@ function decimalToCents(value) {
 
 async function loadActiveSale(client, transNo) {
   const result = await client.query(
-    `SELECT sales.salesdate
+    `SELECT sales.salesdate::TEXT AS salesdate
      FROM public.sales AS sales
      WHERE sales.transno = $1
        AND COALESCE((to_jsonb(sales)->>'is_deleted')::BOOLEAN, FALSE) = FALSE
@@ -205,7 +205,8 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
     }
 
     const result = await pool.query(
-      `SELECT sales.transno, sales.salesdate, sales.custno, customer.custname,
+      `SELECT sales.transno, sales.salesdate::TEXT AS salesdate,
+              sales.custno, customer.custname,
               sales.empno, employee.firstname, employee.lastname,
               sales.is_deleted, sales.deleted_at, sales.deleted_by,
               sales.restored_at, sales.restored_by
@@ -331,7 +332,7 @@ router.get(
       const result = await pool.query(`
         SELECT
           balances.transno,
-          balances.salesdate,
+          balances.salesdate::TEXT AS salesdate,
           balances.custno,
           balances.custname,
           balances.sales_total,
@@ -523,7 +524,8 @@ router.get(
 
     try {
       const result = await pool.query(
-        `SELECT sales.transno, sales.salesdate, product.prodcode,
+        `SELECT sales.transno, sales.salesdate::TEXT AS salesdate,
+                product.prodcode,
                 product.description, product.unit, price.unitprice,
                 price.effdate AS price_effdate
          FROM public.sales AS sales
@@ -575,7 +577,8 @@ router.get(
 
     try {
       const saleResult = await pool.query(
-        `SELECT totals.transno, totals.salesdate, totals.custno,
+        `SELECT totals.transno, totals.salesdate::TEXT AS salesdate,
+                totals.custno,
                 totals.custname, totals.empno, totals.salesperson_name,
                 totals.line_item_count, totals.sales_total,
                 totals.total_is_complete
@@ -852,7 +855,8 @@ router.get(
 
     try {
       const balanceResult = await pool.query(
-        `SELECT balances.transno, balances.salesdate, balances.custno,
+        `SELECT balances.transno, balances.salesdate::TEXT AS salesdate,
+                balances.custno,
                 balances.custname, balances.sales_total,
                 balances.sales_total_is_complete, balances.payment_count,
                 balances.payments_received, balances.outstanding_balance,
@@ -872,7 +876,7 @@ router.get(
       }
 
       const paymentsResult = await pool.query(
-        `SELECT orno, paydate, amount, transno
+        `SELECT orno, paydate::TEXT AS paydate, amount, transno
          FROM public.payment
          WHERE transno = $1
          ORDER BY paydate DESC NULLS LAST, orno DESC`,
@@ -966,7 +970,7 @@ router.post(
       const result = await client.query(
         `INSERT INTO public.payment (paydate, amount, transno)
          VALUES ($1, $2, $3)
-         RETURNING orno, paydate, amount, transno`,
+         RETURNING orno, paydate::TEXT AS paydate, amount, transno`,
         [payDate, (amountCents / 100).toFixed(2), transNo]
       );
       const updatedBalanceResult = await client.query(
@@ -1114,7 +1118,7 @@ router.post("/", requireSalesPermission("sales.add"), async (req, res) => {
     const result = await client.query(
       `INSERT INTO public.sales (salesdate, custno, empno)
        VALUES ($1, $2, $3)
-       RETURNING transno, salesdate, custno, empno`,
+       RETURNING transno, salesdate::TEXT AS salesdate, custno, empno`,
       [salesDate, custNo, empNo]
     );
 
