@@ -74,6 +74,31 @@ async function requireCustomerViewAccess(req, res, next) {
 // All customer-list requests require customers.view.
 router.use(requireCustomerViewAccess);
 
+// GET /api/customers/stats
+router.get("/stats", async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE is_deleted = FALSE)::int AS active,
+        COUNT(*) FILTER (WHERE is_deleted = TRUE)::int AS deleted
+      FROM customer
+    `);
+
+    return res.json({
+      status: "success",
+      stats: result.rows[0],
+    });
+  } catch (error) {
+    console.error("Customer stats error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to retrieve customer totals.",
+    });
+  }
+});
+
 // GET /api/customers?status=active|deleted&q=...&payterm=...
 router.get("/", async (req, res) => {
   try {

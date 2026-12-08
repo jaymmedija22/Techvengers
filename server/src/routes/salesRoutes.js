@@ -216,6 +216,68 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
   }
 });
 
+router.get("/stats", requireSalesPermission("sales.view"), async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        (
+          SELECT COUNT(*)::int
+          FROM public.vw_sales_transaction_balances AS balances
+          JOIN public.sales AS sales ON sales.transno = balances.transno
+          WHERE COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+            AND balances.balance_is_complete
+            AND balances.outstanding_balance > 0
+        ) AS open_orders,
+        (
+          SELECT COALESCE(SUM(totals.sales_total), 0)::numeric(14, 2)
+          FROM public.vw_sales_totals AS totals
+          JOIN public.sales AS sales ON sales.transno = totals.transno
+          WHERE sales.salesdate >= date_trunc('month', CURRENT_DATE)::date
+            AND sales.salesdate <
+                (date_trunc('month', CURRENT_DATE) + interval '1 month')::date
+            AND COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+            AND totals.total_is_complete
+        ) AS revenue_mtd,
+        (
+          SELECT COUNT(*)::int
+          FROM public.sales AS sales
+          WHERE COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+        ) AS non_deleted_transactions,
+        (
+          SELECT COALESCE(SUM(totals.sales_total), 0)::numeric(16, 2)
+          FROM public.vw_sales_totals AS totals
+          JOIN public.sales AS sales ON sales.transno = totals.transno
+          WHERE sales.salesdate >= DATE '2010-01-01'
+            AND COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+            AND totals.total_is_complete
+        ) AS revenue_all_time
+    `);
+
+    return res.json({
+      status: "success",
+      stats: result.rows[0],
+    });
+  } catch (error) {
+    console.error("Sales stats error:", error);
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to retrieve sales totals.",
+    });
+  }
+});
+
 router.get(
   "/:transno/details/options",
   requireSalesPermission("sale_details.add"),
