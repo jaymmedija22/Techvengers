@@ -279,6 +279,20 @@
   box-shadow: 0 24px 70px rgb(15 23 42 / 24%);
 }
 
+.sales-confirmation-modal {
+  width: min(100%, 480px);
+}
+
+.sales-confirm-danger {
+  background: #b42318;
+  box-shadow: 0 5px 12px rgb(180 35 24 / 18%);
+}
+
+.sales-confirm-danger:hover:not(:disabled) {
+  background: #912018;
+  box-shadow: 0 7px 16px rgb(180 35 24 / 24%);
+}
+
 .sales-modal-heading {
   align-items: flex-start;
   margin-bottom: 22px;

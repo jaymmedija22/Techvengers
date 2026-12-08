@@ -48,6 +48,8 @@ function SalesList() {
   const [sales, setSales] = useState([])
   const [search, setSearch] = useState('')
   const [salesStatus, setSalesStatus] = useState('active')
+  const [statusConfirmation, setStatusConfirmation] = useState(null)
+  const [detailConfirmation, setDetailConfirmation] = useState(null)
   const [processingSale, setProcessingSale] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -291,15 +293,18 @@ function SalesList() {
     }
   }
 
-  async function changeSaleStatus(sale) {
+  function changeSaleStatus(sale) {
     const restoring = salesStatus === 'deleted'
+    setStatusConfirmation({ sale, restoring })
+  }
+
+  async function confirmSaleStatusChange() {
+    if (!statusConfirmation) return
+
+    const { sale, restoring } = statusConfirmation
     const action = restoring ? 'restore' : 'delete'
-    const confirmation = restoring
-      ? `Restore sale ${sale.transno}? Its existing details and payments will become available again.`
-      : `Move sale ${sale.transno} to deleted records? Its details and payments will be preserved.`
 
-    if (!window.confirm(confirmation)) return
-
+    setStatusConfirmation(null)
     setProcessingSale(sale.transno)
     setError('')
     setSuccess('')
@@ -417,8 +422,15 @@ function SalesList() {
     }
   }
 
-  async function removeDetail(detail) {
-    if (!window.confirm(`Remove line ${detail.sale_detail_id} (${detail.prodcode}) from ${selectedSale.transno}?`)) return
+  function removeDetail(detail) {
+    setDetailConfirmation(detail)
+  }
+
+  async function confirmRemoveDetail() {
+    if (!detailConfirmation || !selectedSale) return
+
+    const detail = detailConfirmation
+    setDetailConfirmation(null)
     setDetailError('')
     setDetailSaving(true)
     try {
@@ -1164,6 +1176,108 @@ function SalesList() {
                 disabled={paymentSaving}
               >
                 Close
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {statusConfirmation && (
+        <div className="sales-modal-overlay">
+          <section
+            className="sales-modal sales-confirmation-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="sale-status-confirmation-title"
+            aria-describedby="sale-status-confirmation-description"
+          >
+            <div className="sales-modal-heading">
+              <div>
+                <span className="sales-eyebrow">
+                  {statusConfirmation.restoring ? 'RESTORE TRANSACTION' : 'DELETE TRANSACTION'}
+                </span>
+                <h2 id="sale-status-confirmation-title">
+                  {statusConfirmation.restoring ? 'Restore this sale?' : 'Delete this sale?'}
+                </h2>
+                <p id="sale-status-confirmation-description">
+                  {statusConfirmation.restoring
+                    ? `Restore sale ${statusConfirmation.sale.transno}? Its existing details and payments will become available again.`
+                    : `Move sale ${statusConfirmation.sale.transno} to deleted records? Its details and payments will be preserved.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sales-modal-close"
+                onClick={() => setStatusConfirmation(null)}
+                aria-label="Close confirmation"
+              >
+                ×
+              </button>
+            </div>
+            <div className="sales-modal-actions">
+              <button
+                type="button"
+                className="sales-secondary-button"
+                onClick={() => setStatusConfirmation(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={statusConfirmation.restoring
+                  ? 'sales-primary-button'
+                  : 'sales-primary-button sales-confirm-danger'}
+                onClick={confirmSaleStatusChange}
+                autoFocus
+              >
+                {statusConfirmation.restoring ? 'Restore sale' : 'Delete sale'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {detailConfirmation && selectedSale && (
+        <div className="sales-modal-overlay">
+          <section
+            className="sales-modal sales-confirmation-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="sale-detail-confirmation-title"
+            aria-describedby="sale-detail-confirmation-description"
+          >
+            <div className="sales-modal-heading">
+              <div>
+                <span className="sales-eyebrow">REMOVE SALE ITEM</span>
+                <h2 id="sale-detail-confirmation-title">Remove this item?</h2>
+                <p id="sale-detail-confirmation-description">
+                  Remove line {detailConfirmation.sale_detail_id} ({detailConfirmation.prodcode}) from {selectedSale.transno}?
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sales-modal-close"
+                onClick={() => setDetailConfirmation(null)}
+                aria-label="Close confirmation"
+              >
+                ×
+              </button>
+            </div>
+            <div className="sales-modal-actions">
+              <button
+                type="button"
+                className="sales-secondary-button"
+                onClick={() => setDetailConfirmation(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="sales-primary-button sales-confirm-danger"
+                onClick={confirmRemoveDetail}
+                autoFocus
+              >
+                Remove item
               </button>
             </div>
           </section>
