@@ -176,29 +176,43 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
   try {
     const search =
       typeof req.query.q === "string" ? req.query.q.trim() : "";
-    const values = [];
-    let searchCondition = "";
+    const status =
+      typeof req.query.status === "string"
+        ? req.query.status.trim().toLowerCase()
+        : "active";
+
+    if (!["active", "deleted"].includes(status)) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid sales status. Use active or deleted.",
+      });
+    }
+
+    const values = [status === "deleted"];
+    const conditions = ["sales.is_deleted = $1"];
 
     if (search) {
       values.push(`%${search}%`);
-      searchCondition = `WHERE (
-        sales.transno ILIKE $1
-        OR COALESCE(customer.custname, '') ILIKE $1
-        OR sales.custno ILIKE $1
-        OR sales.empno ILIKE $1
-        OR COALESCE(employee.firstname, '') ILIKE $1
-        OR COALESCE(employee.lastname, '') ILIKE $1
-        OR (COALESCE(employee.firstname, '') || ' ' || COALESCE(employee.lastname, '')) ILIKE $1
-      )`;
+      conditions.push(`(
+        sales.transno ILIKE $2
+        OR COALESCE(customer.custname, '') ILIKE $2
+        OR sales.custno ILIKE $2
+        OR sales.empno ILIKE $2
+        OR COALESCE(employee.firstname, '') ILIKE $2
+        OR COALESCE(employee.lastname, '') ILIKE $2
+        OR (COALESCE(employee.firstname, '') || ' ' || COALESCE(employee.lastname, '')) ILIKE $2
+      )`);
     }
 
     const result = await pool.query(
       `SELECT sales.transno, sales.salesdate, sales.custno, customer.custname,
-              sales.empno, employee.firstname, employee.lastname
+              sales.empno, employee.firstname, employee.lastname,
+              sales.is_deleted, sales.deleted_at, sales.deleted_by,
+              sales.restored_at, sales.restored_by
        FROM public.sales AS sales
        JOIN public.customer AS customer ON customer.custno = sales.custno
        JOIN public.employee AS employee ON employee.empno = sales.empno
-       ${searchCondition}
+       WHERE ${conditions.join(" AND ")}
        ORDER BY sales.salesdate DESC NULLS LAST, sales.transno DESC`,
       values
     );
@@ -215,6 +229,226 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
     });
   }
 });
+
+router.delete(
+  "/:transno",
+  requireSalesPermission("sales.delete"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    if (!transNo) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid transaction number.",
+      });
+    }
+
+    try {
+      const result = await pool.query(
+        `UPDATE public.sales
+         SET is_deleted = TRUE,
+             deleted_at = NOW(),
+             deleted_by = $2
+         WHERE transno = $1
+           AND is_deleted = FALSE
+         RETURNING transno, is_deleted, deleted_at, deleted_by`,
+        [transNo, req.session.user.userid]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(404).json({
+          status: "error",
+          message: "Active sale not found.",
+        });
+      }
+
+      return res.json({
+        status: "success",
+        message: `Sale ${transNo} moved to deleted records. Its details and payments were preserved.`,
+        sale: result.rows[0],
+      });
+    } catch (error) {
+      console.error("Sale soft delete error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to delete the sale.",
+      });
+    }
+  }
+);
+
+router.patch(
+  "/:transno/restore",
+  requireSalesPermission("sales.restore"),
+  async (req, res) => {
+    const transNo = normalizeTransactionNumber(req.params.transno);
+    if (!transNo) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid transaction number.",
+      });
+    }
+
+    try {
+      const result = await pool.query(
+        `UPDATE public.sales
+         SET is_deleted = FALSE,
+             restored_at = NOW(),
+             restored_by = $2
+         WHERE transno = $1
+           AND is_deleted = TRUE
+         RETURNING transno, is_deleted, deleted_at, deleted_by,
+                   restored_at, restored_by`,
+        [transNo, req.session.user.userid]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(404).json({
+          status: "error",
+          message: "Deleted sale not found.",
+        });
+      }
+
+      return res.json({
+        status: "success",
+        message: `Sale ${transNo} restored successfully.`,
+        sale: result.rows[0],
+      });
+    } catch (error) {
+      console.error("Sale restore error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to restore the sale.",
+      });
+    }
+  }
+);
+
+router.get(
+  "/balances/transactions",
+  requireSalesPermission(["payment.view", "payment.add"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT
+          balances.transno,
+          balances.salesdate,
+          balances.custno,
+          balances.custname,
+          balances.sales_total,
+          balances.sales_total_is_complete,
+          balances.payment_count,
+          balances.missing_payment_amount_count,
+          balances.payments_received,
+          balances.outstanding_balance,
+          balances.balance_is_complete,
+          CASE
+            WHEN NOT balances.balance_is_complete THEN 'incomplete'
+            WHEN balances.outstanding_balance > 0 THEN 'outstanding'
+            WHEN balances.outstanding_balance < 0 THEN 'credit'
+            ELSE 'paid'
+          END AS balance_status
+        FROM public.vw_sales_transaction_balances AS balances
+        JOIN public.sales AS sales ON sales.transno = balances.transno
+        WHERE COALESCE(
+                (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                FALSE
+              ) = FALSE
+        ORDER BY balances.salesdate DESC NULLS LAST, balances.transno DESC
+      `);
+
+      return res.json({
+        status: "success",
+        transactions: result.rows,
+      });
+    } catch (error) {
+      console.error("Transaction balances error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve transaction balances.",
+      });
+    }
+  }
+);
+
+router.get(
+  "/balances/customers",
+  requireSalesPermission(["payment.view", "payment.add"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        WITH transaction_balances AS (
+          SELECT balances.*
+          FROM public.vw_sales_transaction_balances AS balances
+          JOIN public.sales AS sales ON sales.transno = balances.transno
+          WHERE COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+        ),
+        customer_totals AS (
+          SELECT
+            custno,
+            COUNT(*)::INT AS transaction_count,
+            COUNT(*) FILTER (
+              WHERE NOT sales_total_is_complete
+            )::INT AS incomplete_sales_count,
+            COUNT(*) FILTER (
+              WHERE missing_payment_amount_count > 0
+            )::INT AS incomplete_payment_count,
+            COUNT(*) FILTER (
+              WHERE NOT balance_is_complete
+            )::INT AS incomplete_balance_count,
+            SUM(sales_total) FILTER (
+              WHERE sales_total_is_complete
+            ) AS calculated_sales_total,
+            SUM(payments_received) FILTER (
+              WHERE missing_payment_amount_count = 0
+            ) AS calculated_payments_received,
+            SUM(outstanding_balance) FILTER (
+              WHERE balance_is_complete
+            ) AS calculated_outstanding_balance
+          FROM transaction_balances
+          GROUP BY custno
+        )
+        SELECT
+          customer.custno,
+          customer.custname,
+          customer.is_deleted,
+          COALESCE(totals.transaction_count, 0) AS transaction_count,
+          CASE
+            WHEN COALESCE(totals.incomplete_sales_count, 0) > 0 THEN NULL
+            ELSE COALESCE(totals.calculated_sales_total, 0::NUMERIC)
+          END AS sales_total,
+          CASE
+            WHEN COALESCE(totals.incomplete_payment_count, 0) > 0 THEN NULL
+            ELSE COALESCE(totals.calculated_payments_received, 0::NUMERIC)
+          END AS payments_received,
+          CASE
+            WHEN COALESCE(totals.incomplete_balance_count, 0) > 0 THEN NULL
+            ELSE COALESCE(totals.calculated_outstanding_balance, 0::NUMERIC)
+          END AS outstanding_balance,
+          (
+            COALESCE(totals.incomplete_balance_count, 0) = 0
+          ) AS balance_is_complete,
+          COALESCE(totals.incomplete_balance_count, 0) AS incomplete_transaction_count
+        FROM public.customer AS customer
+        LEFT JOIN customer_totals AS totals ON totals.custno = customer.custno
+        ORDER BY customer.custname, customer.custno
+      `);
+
+      return res.json({
+        status: "success",
+        customers: result.rows,
+      });
+    } catch (error) {
+      console.error("Customer balances error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve customer balances.",
+      });
+    }
+  }
+);
 
 router.get("/stats", requireSalesPermission("sales.view"), async (req, res) => {
   try {

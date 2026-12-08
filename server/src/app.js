@@ -15,6 +15,7 @@ const jobRoutes = require("./routes/jobRoutes");
 const departmentRoutes = require("./routes/departmentRoutes");
 const salesRoutes = require("./routes/salesRoutes");
 const reportRoutes = require("./routes/reportRoutes");
+const auditLogRoutes = require("./routes/auditLogRoutes");
 
 const app = express();
 
@@ -64,6 +65,7 @@ app.use("/api/jobs", jobRoutes);
 app.use("/api/departments", departmentRoutes);
 app.use("/api/sales", salesRoutes);
 app.use("/api/reports", reportRoutes);
+app.use("/api/audit-logs", auditLogRoutes);
 
 app.get("/api/health", (req, res) => {
   res.status(200).json({
