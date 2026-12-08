@@ -16,6 +16,7 @@
   import EmployeeProfile from './pages/EmployeeProfile'
   import JobHistoryManagement from './pages/JobHistoryManagement'
   import SalesList from './pages/SalesList'
+  import BalanceView from './pages/BalanceView'
   import Reports from './pages/Reports'
 
   function App() {
@@ -38,6 +39,7 @@
             <Route path="/employees/:empno" element={<EmployeeProfile />} />
             <Route path="/job-history" element={<JobHistoryManagement />} />
             <Route path="/sales" element={<SalesList />} />
+            <Route path="/balances" element={<BalanceView />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/reports/:reportId" element={<Reports />} />
             <Route path="/set-password" element={<SetPassword />} />

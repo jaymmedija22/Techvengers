@@ -92,6 +92,10 @@ function Home() {
   const canAddSales =
     user.role_name === 'Superadmin' ||
     user.permissions?.includes('sales.add')
+  const canViewBalances =
+    user.role_name === 'Superadmin' ||
+    user.permissions?.includes('payment.view') ||
+    user.permissions?.includes('payment.add')
   const canViewReports = getAccessibleReports(user).length > 0
 
   const modules = [
@@ -110,6 +114,9 @@ function Home() {
     { name: 'Human Resources', icon: '👨‍💼', target: '#human-resources' },
     ...(canViewSales || canAddSales
       ? [{ name: 'Sales', icon: '📈', target: '/sales' }]
+      : []),
+    ...(canViewBalances
+      ? [{ name: 'Balances', icon: '💰', target: '/balances' }]
       : []),
     ...(canViewReports ? [{ name: 'Reports', icon: '📊', target: '/reports' }] : []),
   ]

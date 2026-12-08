@@ -216,6 +216,133 @@ router.get("/", requireSalesPermission("sales.view"), async (req, res) => {
   }
 });
 
+router.get(
+  "/balances/transactions",
+  requireSalesPermission(["payment.view", "payment.add"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT
+          balances.transno,
+          balances.salesdate,
+          balances.custno,
+          balances.custname,
+          balances.sales_total,
+          balances.sales_total_is_complete,
+          balances.payment_count,
+          balances.missing_payment_amount_count,
+          balances.payments_received,
+          balances.outstanding_balance,
+          balances.balance_is_complete,
+          CASE
+            WHEN NOT balances.balance_is_complete THEN 'incomplete'
+            WHEN balances.outstanding_balance > 0 THEN 'outstanding'
+            WHEN balances.outstanding_balance < 0 THEN 'credit'
+            ELSE 'paid'
+          END AS balance_status
+        FROM public.vw_sales_transaction_balances AS balances
+        JOIN public.sales AS sales ON sales.transno = balances.transno
+        WHERE COALESCE(
+                (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                FALSE
+              ) = FALSE
+        ORDER BY balances.salesdate DESC NULLS LAST, balances.transno DESC
+      `);
+
+      return res.json({
+        status: "success",
+        transactions: result.rows,
+      });
+    } catch (error) {
+      console.error("Transaction balances error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve transaction balances.",
+      });
+    }
+  }
+);
+
+router.get(
+  "/balances/customers",
+  requireSalesPermission(["payment.view", "payment.add"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        WITH transaction_balances AS (
+          SELECT balances.*
+          FROM public.vw_sales_transaction_balances AS balances
+          JOIN public.sales AS sales ON sales.transno = balances.transno
+          WHERE COALESCE(
+                  (to_jsonb(sales)->>'is_deleted')::BOOLEAN,
+                  FALSE
+                ) = FALSE
+        ),
+        customer_totals AS (
+          SELECT
+            custno,
+            COUNT(*)::INT AS transaction_count,
+            COUNT(*) FILTER (
+              WHERE NOT sales_total_is_complete
+            )::INT AS incomplete_sales_count,
+            COUNT(*) FILTER (
+              WHERE missing_payment_amount_count > 0
+            )::INT AS incomplete_payment_count,
+            COUNT(*) FILTER (
+              WHERE NOT balance_is_complete
+            )::INT AS incomplete_balance_count,
+            SUM(sales_total) FILTER (
+              WHERE sales_total_is_complete
+            ) AS calculated_sales_total,
+            SUM(payments_received) FILTER (
+              WHERE missing_payment_amount_count = 0
+            ) AS calculated_payments_received,
+            SUM(outstanding_balance) FILTER (
+              WHERE balance_is_complete
+            ) AS calculated_outstanding_balance
+          FROM transaction_balances
+          GROUP BY custno
+        )
+        SELECT
+          customer.custno,
+          customer.custname,
+          customer.is_deleted,
+          COALESCE(totals.transaction_count, 0) AS transaction_count,
+          CASE
+            WHEN COALESCE(totals.incomplete_sales_count, 0) > 0 THEN NULL
+            ELSE COALESCE(totals.calculated_sales_total, 0::NUMERIC)
+          END AS sales_total,
+          CASE
+            WHEN COALESCE(totals.incomplete_payment_count, 0) > 0 THEN NULL
+            ELSE COALESCE(totals.calculated_payments_received, 0::NUMERIC)
+          END AS payments_received,
+          CASE
+            WHEN COALESCE(totals.incomplete_balance_count, 0) > 0 THEN NULL
+            ELSE COALESCE(totals.calculated_outstanding_balance, 0::NUMERIC)
+          END AS outstanding_balance,
+          (
+            COALESCE(totals.incomplete_balance_count, 0) = 0
+          ) AS balance_is_complete,
+          COALESCE(totals.incomplete_balance_count, 0) AS incomplete_transaction_count
+        FROM public.customer AS customer
+        LEFT JOIN customer_totals AS totals ON totals.custno = customer.custno
+        ORDER BY customer.custname, customer.custno
+      `);
+
+      return res.json({
+        status: "success",
+        customers: result.rows,
+      });
+    } catch (error) {
+      console.error("Customer balances error:", error);
+      return res.status(500).json({
+        status: "error",
+        message: "Unable to retrieve customer balances.",
+      });
+    }
+  }
+);
+
 router.get("/stats", requireSalesPermission("sales.view"), async (req, res) => {
   try {
     const result = await pool.query(`

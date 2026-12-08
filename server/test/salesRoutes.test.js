@@ -85,6 +85,64 @@ const database = {
       };
     }
 
+    if (sql.includes("AS balance_status")) {
+      const currentBalance = getPaymentBalance("TR000001");
+      const currentStatus = !currentBalance.balance_is_complete
+        ? "incomplete"
+        : currentBalance.outstanding_balance > 0
+          ? "outstanding"
+          : currentBalance.outstanding_balance < 0
+            ? "credit"
+            : "paid";
+      return {
+        rows: [
+          {
+            ...currentBalance,
+            missing_payment_amount_count: 0,
+            balance_status: currentStatus,
+          },
+          {
+            ...getPaymentBalance("TR000002"),
+            sales_total: 100,
+            payments_received: 100,
+            outstanding_balance: 0,
+            missing_payment_amount_count: 0,
+            balance_status: "paid",
+          },
+          {
+            ...getPaymentBalance("TR000003"),
+            sales_total: null,
+            payments_received: 0,
+            outstanding_balance: null,
+            sales_total_is_complete: false,
+            balance_is_complete: false,
+            missing_payment_amount_count: 0,
+            balance_status: "incomplete",
+          },
+        ],
+        rowCount: 3,
+      };
+    }
+
+    if (sql.includes("WITH transaction_balances AS")) {
+      return {
+        rows: [
+          {
+            custno: "C0001",
+            custname: "Acme",
+            is_deleted: false,
+            transaction_count: 2,
+            sales_total: 200,
+            payments_received: 125,
+            outstanding_balance: 75,
+            balance_is_complete: true,
+            incomplete_transaction_count: 0,
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+
     if (sql.includes("FROM public.vw_sales_totals")) {
       return {
         rows: [{
@@ -330,6 +388,47 @@ test("sales list requires an authenticated user and sales.view", async () => {
   });
   assert.equal(anonymous.status, 401);
   assert.equal(forbidden.status, 403);
+});
+
+test("transaction balances require payment access and identify outstanding, paid, and incomplete sales", async () => {
+  const anonymous = await fetch(`${baseUrl}/api/sales/balances/transactions`);
+  const denied = await fetch(`${baseUrl}/api/sales/balances/transactions`, {
+    headers: { "x-user-id": "sales-viewer" },
+  });
+  const response = await fetch(`${baseUrl}/api/sales/balances/transactions`, {
+    headers: { "x-user-id": "payment-viewer" },
+  });
+  const data = await response.json();
+
+  assert.equal(anonymous.status, 401);
+  assert.equal(denied.status, 403);
+  assert.equal(response.status, 200);
+  assert.equal(data.transactions[0].outstanding_balance, 100);
+  assert.equal(data.transactions[0].balance_status, "outstanding");
+  assert.equal(data.transactions[1].outstanding_balance, 0);
+  assert.equal(data.transactions[1].balance_status, "paid");
+  assert.equal(data.transactions[2].balance_is_complete, false);
+  assert.equal(data.transactions[2].balance_status, "incomplete");
+});
+
+test("customer balances require payment access and return combined transaction balances", async () => {
+  const anonymous = await fetch(`${baseUrl}/api/sales/balances/customers`);
+  const denied = await fetch(`${baseUrl}/api/sales/balances/customers`, {
+    headers: { "x-user-id": "sales-viewer" },
+  });
+  const response = await fetch(`${baseUrl}/api/sales/balances/customers`, {
+    headers: { "x-user-id": "payment-viewer" },
+  });
+  const data = await response.json();
+
+  assert.equal(anonymous.status, 401);
+  assert.equal(denied.status, 403);
+  assert.equal(response.status, 200);
+  assert.equal(data.customers[0].transaction_count, 2);
+  assert.equal(data.customers[0].sales_total, 200);
+  assert.equal(data.customers[0].payments_received, 125);
+  assert.equal(data.customers[0].outstanding_balance, 75);
+  assert.equal(data.customers[0].balance_is_complete, true);
 });
 
 test("sale details require sale_details.view and return historical prices and totals", async () => {
@@ -742,6 +841,15 @@ test("payment recording stores a linked receipt and recalculates the outstanding
   assert.equal(Number(data.balance.payments_received), 40.25);
   assert.equal(Number(data.balance.outstanding_balance), 59.75);
   assert.equal(paymentRows.length, 1);
+
+  const updatedBalancesResponse = await fetch(
+    `${baseUrl}/api/sales/balances/transactions`,
+    { headers: { "x-user-id": "payment-viewer" } },
+  );
+  const updatedBalances = await updatedBalancesResponse.json();
+  assert.equal(updatedBalancesResponse.status, 200);
+  assert.equal(updatedBalances.transactions[0].payments_received, 40.25);
+  assert.equal(updatedBalances.transactions[0].outstanding_balance, 59.75);
 
   const cumulativeOverpayment = await fetch(`${baseUrl}/api/sales/TR000001/payments`, {
     method: "POST",
