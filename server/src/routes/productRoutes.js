@@ -112,6 +112,28 @@ async function requireProductViewAccess(req, res, next) {
 
 router.use(requireProductViewAccess);
 
+// GET /api/products/stats
+router.get("/stats", async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT COUNT(*)::int AS active
+      FROM public.vw_active_products
+    `);
+
+    return res.json({
+      status: "success",
+      stats: result.rows[0],
+    });
+  } catch (error) {
+    console.error("Product stats error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to retrieve product totals.",
+    });
+  }
+});
+
 // GET /api/products/:prodcode/prices?status=active|inactive|all
 router.get("/:prodcode/prices", async (req, res) => {
   try {
