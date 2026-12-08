@@ -1,0 +1,110 @@
+.balance-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 25px 0;
+}
+
+.balance-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.balance-tab {
+  min-height: 40px;
+  border: 1px solid #dbe3ee;
+  border-radius: 8px;
+  padding: 0 16px;
+  color: #475569;
+  background: #fff;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.balance-tab:hover {
+  background: #f8fafc;
+}
+
+.balance-tab.is-active {
+  border-color: #2563eb;
+  color: #fff;
+  background: #2563eb;
+}
+
+.balance-search {
+  margin-top: 16px;
+}
+
+.balance-table td {
+  min-width: 120px;
+}
+
+.balance-amount {
+  color: #172b4d !important;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.balance-status {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 5px 9px;
+  font-size: 0.75rem;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.balance-status-outstanding {
+  color: #9a5b00;
+  background: #fff5d6;
+}
+
+.balance-status-paid {
+  color: #17653a;
+  background: #effbf3;
+}
+
+.balance-status-incomplete {
+  color: #a12626;
+  background: #fff0f0;
+}
+
+.balance-status-credit {
+  color: #36567f;
+  background: #eff5ff;
+}
+
+.balance-footnote {
+  margin: 0;
+  border-top: 1px solid #edf0f5;
+  padding: 14px 25px;
+  color: #718096;
+  font-size: 0.8rem;
+}
+
+@media (max-width: 700px) {
+  .balance-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .balance-tabs {
+    width: 100%;
+  }
+
+  .balance-tab {
+    flex: 1;
+  }
+
+  .balance-search {
+    margin-inline: 16px;
+  }
+
+  .sales-table th,
+  .sales-table td {
+    padding-inline: 14px;
+  }
+}
