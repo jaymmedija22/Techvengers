@@ -160,6 +160,39 @@
   box-shadow: 0 0 0 3px rgb(37 99 235 / 10%);
 }
 
+.sales-status-filter {
+  display: flex;
+  gap: 8px;
+  margin: 0 25px 16px;
+}
+
+.sales-status-option {
+  min-height: 36px;
+  border: 1px solid #dbe3ee;
+  border-radius: 8px;
+  padding: 0 13px;
+  color: #475569;
+  background: #fff;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.sales-status-option:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.sales-status-option.is-active {
+  border-color: #2563eb;
+  color: #fff;
+  background: #2563eb;
+}
+
+.sales-status-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .sales-search > span {
   font-size: 1.35rem;
   line-height: 1;

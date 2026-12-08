@@ -33,6 +33,8 @@ function SalesList() {
   const isSuperadmin = user?.role_name === 'Superadmin'
   const canViewSales = isSuperadmin || user?.permissions?.includes('sales.view')
   const canAddSale = isSuperadmin || user?.permissions?.includes('sales.add')
+  const canDeleteSale = isSuperadmin || user?.permissions?.includes('sales.delete')
+  const canRestoreSale = isSuperadmin || user?.permissions?.includes('sales.restore')
   const canViewDetails = isSuperadmin || user?.permissions?.includes('sale_details.view')
   const canAddDetail = isSuperadmin || user?.permissions?.includes('sale_details.add')
   const canEditDetail = isSuperadmin || user?.permissions?.includes('sale_details.edit')
@@ -45,6 +47,8 @@ function SalesList() {
 
   const [sales, setSales] = useState([])
   const [search, setSearch] = useState('')
+  const [salesStatus, setSalesStatus] = useState('active')
+  const [processingSale, setProcessingSale] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -76,6 +80,7 @@ function SalesList() {
   const fetchSales = useCallback(async (signal) => {
     try {
       const params = new URLSearchParams()
+      params.set('status', salesStatus)
       if (search.trim()) params.set('q', search.trim())
 
       const response = await fetch(
@@ -97,7 +102,7 @@ function SalesList() {
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [search])
+  }, [search, salesStatus])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -286,6 +291,42 @@ function SalesList() {
     }
   }
 
+  async function changeSaleStatus(sale) {
+    const restoring = salesStatus === 'deleted'
+    const action = restoring ? 'restore' : 'delete'
+    const confirmation = restoring
+      ? `Restore sale ${sale.transno}? Its existing details and payments will become available again.`
+      : `Move sale ${sale.transno} to deleted records? Its details and payments will be preserved.`
+
+    if (!window.confirm(confirmation)) return
+
+    setProcessingSale(sale.transno)
+    setError('')
+    setSuccess('')
+    try {
+      const response = await fetch(
+        restoring
+          ? `${API_URL}/${encodeURIComponent(sale.transno)}/restore`
+          : `${API_URL}/${encodeURIComponent(sale.transno)}`,
+        {
+          method: restoring ? 'PATCH' : 'DELETE',
+          credentials: 'include',
+        },
+      )
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || `Unable to ${action} the sale.`)
+      }
+
+      setSuccess(data.message || `Sale ${action}d successfully.`)
+      await fetchSales()
+    } catch (statusError) {
+      setError(statusError.message || `Unable to ${action} the sale.`)
+    } finally {
+      setProcessingSale('')
+    }
+  }
+
   function closePaymentsModal() {
     if (paymentSaving) return
     setPaymentsModalOpen(false)
@@ -464,13 +505,47 @@ function SalesList() {
           <section className="sales-card" aria-labelledby="sales-list-heading">
             <div className="sales-card-heading">
               <div>
-                <h2 id="sales-list-heading">Sales List</h2>
-                <p>Search by transaction, customer, or salesperson.</p>
+                <h2 id="sales-list-heading">{salesStatus === 'active' ? 'Sales List' : 'Deleted Sales'}</h2>
+                <p>
+                  {salesStatus === 'active'
+                    ? 'Search active transactions by transaction, customer, or salesperson.'
+                    : 'Restore deleted transactions to make their details and payments available again.'}
+                </p>
               </div>
               <span className="sales-count">
                 {sales.length} {sales.length === 1 ? 'transaction' : 'transactions'}
               </span>
             </div>
+
+            {(canDeleteSale || canRestoreSale) && (
+              <div className="sales-status-filter" role="group" aria-label="Sales status">
+                <button
+                  type="button"
+                  className={salesStatus === 'active' ? 'sales-status-option is-active' : 'sales-status-option'}
+                  aria-pressed={salesStatus === 'active'}
+                  onClick={() => {
+                    setSalesStatus('active')
+                    setLoading(true)
+                    setError('')
+                  }}
+                >
+                  Active
+                </button>
+                <button
+                  type="button"
+                  className={salesStatus === 'deleted' ? 'sales-status-option is-active' : 'sales-status-option'}
+                  aria-pressed={salesStatus === 'deleted'}
+                  onClick={() => {
+                    setSalesStatus('deleted')
+                    setLoading(true)
+                    setError('')
+                  }}
+                  disabled={!canRestoreSale}
+                >
+                  Deleted
+                </button>
+              </div>
+            )}
 
             <label className="sales-search">
               <span aria-hidden="true">⌕</span>
@@ -495,20 +570,24 @@ function SalesList() {
                     <th>SALES DATE</th>
                     <th>CUSTOMER</th>
                     <th>SALESPERSON</th>
-                    {(canViewDetails || canViewPayments) && <th>ACTIONS</th>}
+                    {(canViewDetails || canViewPayments || canDeleteSale || canRestoreSale) && <th>ACTIONS</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={(canViewDetails || canViewPayments) ? 5 : 4} className="sales-empty">
+                      <td colSpan={(canViewDetails || canViewPayments || canDeleteSale || canRestoreSale) ? 5 : 4} className="sales-empty">
                         Loading sales transactions…
                       </td>
                     </tr>
                   ) : sales.length === 0 ? (
                     <tr>
-                      <td colSpan={(canViewDetails || canViewPayments) ? 5 : 4} className="sales-empty">
-                        {search ? 'No matching sales found.' : 'No sales transactions found.'}
+                      <td colSpan={(canViewDetails || canViewPayments || canDeleteSale || canRestoreSale) ? 5 : 4} className="sales-empty">
+                        {search
+                          ? 'No matching sales found.'
+                          : salesStatus === 'active'
+                            ? 'No active sales transactions found.'
+                            : 'No deleted sales transactions found.'}
                       </td>
                     </tr>
                   ) : (
@@ -529,10 +608,10 @@ function SalesList() {
                             sale.empno}
                           <span className="sales-cell-secondary">{sale.empno}</span>
                         </td>
-                        {(canViewDetails || canViewPayments) && (
+                        {(canViewDetails || canViewPayments || canDeleteSale || canRestoreSale) && (
                           <td>
                             <div className="sales-detail-actions">
-                              {canViewDetails && (
+                              {salesStatus === 'active' && canViewDetails && (
                                 <button
                                   type="button"
                                   className="sales-row-action"
@@ -541,7 +620,7 @@ function SalesList() {
                                   Manage items
                                 </button>
                               )}
-                              {canViewPayments && (
+                              {salesStatus === 'active' && canViewPayments && (
                                 <button
                                   type="button"
                                   className="sales-row-action"
@@ -550,7 +629,32 @@ function SalesList() {
                                   Payments
                                 </button>
                               )}
+                              {salesStatus === 'active' && canDeleteSale && (
+                                <button
+                                  type="button"
+                                  className="sales-row-action sales-row-action-danger"
+                                  onClick={() => changeSaleStatus(sale)}
+                                  disabled={processingSale === sale.transno}
+                                >
+                                  {processingSale === sale.transno ? 'Deleting…' : 'Delete sale'}
+                                </button>
+                              )}
+                              {salesStatus === 'deleted' && canRestoreSale && (
+                                <button
+                                  type="button"
+                                  className="sales-row-action"
+                                  onClick={() => changeSaleStatus(sale)}
+                                  disabled={processingSale === sale.transno}
+                                >
+                                  {processingSale === sale.transno ? 'Restoring…' : 'Restore sale'}
+                                </button>
+                              )}
                             </div>
+                            {salesStatus === 'deleted' && sale.deleted_at && (
+                              <span className="sales-cell-secondary">
+                                Deleted {formatDate(sale.deleted_at)}
+                              </span>
+                            )}
                           </td>
                         )}
                       </tr>

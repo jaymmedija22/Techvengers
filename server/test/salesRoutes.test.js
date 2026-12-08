@@ -7,6 +7,8 @@ const permissions = new Map([
   ["sales-viewer", new Set(["sales.view"])],
   ["sales-creator", new Set(["sales.add"])],
   ["sales-user", new Set(["sales.view", "sales.add"])],
+  ["sales-deleter", new Set(["sales.view", "sales.delete"])],
+  ["sales-restorer", new Set(["sales.view", "sales.restore"])],
   ["details-viewer", new Set(["sale_details.view"])],
   ["details-manager", new Set([
     "sale_details.view",
@@ -30,6 +32,7 @@ let paymentRows = [];
 let paymentSalesTotal = 100;
 let incompletePaymentBalance = false;
 let nextReceiptNumber = 159;
+let saleIsDeleted = false;
 
 function getPaymentBalance(transno) {
   const received = paymentRows
@@ -68,6 +71,45 @@ const database = {
         permissions.get(values[0])?.has(right) || false
       ));
       return { rows: allowed ? [{ allowed: 1 }] : [], rowCount: allowed ? 1 : 0 };
+    }
+
+    if (sql.includes("UPDATE public.sales")) {
+      if (sql.includes("SET is_deleted = TRUE")) {
+        if (saleIsDeleted) return { rows: [], rowCount: 0 };
+        saleIsDeleted = true;
+        return {
+          rows: [{
+            transno: values[0],
+            is_deleted: true,
+            deleted_at: "2026-12-08T10:00:00.000Z",
+            deleted_by: values[1],
+          }],
+          rowCount: 1,
+        };
+      }
+
+      if (!saleIsDeleted) return { rows: [], rowCount: 0 };
+      saleIsDeleted = false;
+      return {
+        rows: [{
+          transno: values[0],
+          is_deleted: false,
+          deleted_at: "2026-12-08T10:00:00.000Z",
+          deleted_by: 7,
+          restored_at: "2026-12-08T11:00:00.000Z",
+          restored_by: values[1],
+        }],
+        rowCount: 1,
+      };
+    }
+
+    if (sql.includes("SELECT sales.transno, sales.salesdate, sales.custno")) {
+      return {
+        rows: values[0]
+          ? [{ transno: "TR000002", is_deleted: true, deleted_at: "2026-12-08T10:00:00.000Z" }]
+          : [{ transno: "TR000001", is_deleted: false, deleted_at: null }],
+        rowCount: 1,
+      };
     }
 
     if (sql.includes("SELECT sales.transno, sales.salesdate, sales.custno")) {
@@ -229,7 +271,7 @@ const database = {
         }
 
         if (sql.includes("FROM public.sales") && sql.includes("FOR UPDATE")) {
-          return values[0] === "TR000001"
+          return values[0] === "TR000001" && !saleIsDeleted
             ? { rows: [{ salesdate: "2026-12-02" }], rowCount: 1 }
             : { rows: [], rowCount: 0 };
         }
@@ -388,6 +430,100 @@ test("sales list requires an authenticated user and sales.view", async () => {
   });
   assert.equal(anonymous.status, 401);
   assert.equal(forbidden.status, 403);
+});
+
+test("sales list defaults to active transactions and supports deleted records", async () => {
+  const activeResponse = await fetch(`${baseUrl}/api/sales`, {
+    headers: { "x-user-id": "sales-viewer" },
+  });
+  const activeData = await activeResponse.json();
+  const deletedResponse = await fetch(`${baseUrl}/api/sales?status=deleted`, {
+    headers: { "x-user-id": "sales-viewer" },
+  });
+  const deletedData = await deletedResponse.json();
+  const invalidResponse = await fetch(`${baseUrl}/api/sales?status=all`, {
+    headers: { "x-user-id": "sales-viewer" },
+  });
+
+  assert.equal(activeResponse.status, 200);
+  assert.equal(activeData.sales[0].is_deleted, false);
+  assert.equal(deletedResponse.status, 200);
+  assert.equal(deletedData.sales[0].is_deleted, true);
+  assert.ok(deletedData.sales[0].deleted_at);
+  assert.equal(invalidResponse.status, 400);
+});
+
+test("soft deleting a sale requires sales.delete and preserves child records", async () => {
+  saleIsDeleted = false;
+  const anonymous = await fetch(`${baseUrl}/api/sales/TR000001`, {
+    method: "DELETE",
+  });
+  const forbidden = await fetch(`${baseUrl}/api/sales/TR000001`, {
+    method: "DELETE",
+    headers: { "x-user-id": "sales-viewer" },
+  });
+  const response = await fetch(`${baseUrl}/api/sales/TR000001`, {
+    method: "DELETE",
+    headers: { "x-user-id": "sales-deleter" },
+  });
+  const data = await response.json();
+
+  assert.equal(anonymous.status, 401);
+  assert.equal(forbidden.status, 403);
+  assert.equal(response.status, 200);
+  assert.equal(data.sale.is_deleted, true);
+  assert.ok(data.sale.deleted_at);
+  assert.equal(data.sale.deleted_by, "sales-deleter");
+  assert.match(data.message, /details and payments were preserved/);
+
+  const addDetailToDeletedSale = await fetch(
+    `${baseUrl}/api/sales/TR000001/details`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-id": "details-manager",
+      },
+      body: JSON.stringify({ prodCode: "D90001", quantity: 1 }),
+    }
+  );
+  const addPaymentToDeletedSale = await fetch(
+    `${baseUrl}/api/sales/TR000001/payments`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-id": "payment-recorder",
+      },
+      body: JSON.stringify({ payDate: "2026-12-03", amount: "10.00" }),
+    }
+  );
+  assert.equal(addDetailToDeletedSale.status, 404);
+  assert.equal(addPaymentToDeletedSale.status, 404);
+});
+
+test("restoring a sale requires sales.restore and records actor and timestamp", async () => {
+  saleIsDeleted = true;
+  const anonymous = await fetch(`${baseUrl}/api/sales/TR000001/restore`, {
+    method: "PATCH",
+  });
+  const forbidden = await fetch(`${baseUrl}/api/sales/TR000001/restore`, {
+    method: "PATCH",
+    headers: { "x-user-id": "sales-deleter" },
+  });
+  const response = await fetch(`${baseUrl}/api/sales/TR000001/restore`, {
+    method: "PATCH",
+    headers: { "x-user-id": "sales-restorer" },
+  });
+  const data = await response.json();
+
+  assert.equal(anonymous.status, 401);
+  assert.equal(forbidden.status, 403);
+  assert.equal(response.status, 200);
+  assert.equal(data.sale.is_deleted, false);
+  assert.ok(data.sale.deleted_at);
+  assert.ok(data.sale.restored_at);
+  assert.equal(data.sale.restored_by, "sales-restorer");
 });
 
 test("transaction balances require payment access and identify outstanding, paid, and incomplete sales", async () => {
