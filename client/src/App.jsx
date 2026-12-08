@@ -18,6 +18,7 @@
   import SalesList from './pages/SalesList'
   import BalanceView from './pages/BalanceView'
   import Reports from './pages/Reports'
+  import AuditLogViewer from './pages/AuditLogViewer'
 
   function App() {
     return (
@@ -40,6 +41,7 @@
             <Route path="/job-history" element={<JobHistoryManagement />} />
             <Route path="/sales" element={<SalesList />} />
             <Route path="/balances" element={<BalanceView />} />
+            <Route path="/audit-logs" element={<AuditLogViewer />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/reports/:reportId" element={<Reports />} />
             <Route path="/set-password" element={<SetPassword />} />

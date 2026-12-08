@@ -97,6 +97,7 @@ function Home() {
     user.permissions?.includes('payment.view') ||
     user.permissions?.includes('payment.add')
   const canViewReports = getAccessibleReports(user).length > 0
+  const canViewAuditLog = user.role_name === 'Superadmin'
 
   const modules = [
     { name: 'Customer', icon: '👥', target: '/customers' },
@@ -119,6 +120,9 @@ function Home() {
       ? [{ name: 'Balances', icon: '💰', target: '/balances' }]
       : []),
     ...(canViewReports ? [{ name: 'Reports', icon: '📊', target: '/reports' }] : []),
+    ...(canViewAuditLog
+      ? [{ name: 'Audit Log', icon: '🧾', target: '/audit-logs' }]
+      : []),
   ]
 
   const actions = [
@@ -144,6 +148,9 @@ function Home() {
     ...(isAdmin
       ? [{ name: 'Manage Users', icon: '🔐', target: '/users' }]
       : []),
+    ...(canViewAuditLog
+      ? [{ name: 'Audit Log Viewer', icon: '🧾', target: '/audit-logs' }]
+      : []),
   ]
 
   return (
@@ -167,8 +174,13 @@ function Home() {
           <div className="sidebar-admin-section">
             <span className="sidebar-section-label">ADMINISTRATOR</span>
             <Link to="/users" className="sidebar-link">
-  User Management
-</Link>
+              User Management
+            </Link>
+            {canViewAuditLog && (
+              <Link to="/audit-logs" className="sidebar-link">
+                Audit Log Viewer
+              </Link>
+            )}
           </div>
         )}
 
