@@ -1,0 +1,58 @@
+Perform the final UI consistency and usability review for the HOPE ERP system, ensuring that all Sprint 4 screens follow the established design system, 
+provide a consistent user experience, and support clear and efficient workflows.
+
+Requirements:
+Review all Sprint 4 screens for visual consistency. (checked)
+Check typography, font sizes, and text hierarchy. (checked)
+Check colors, spacing, margins, and alignment. (checked)
+Verify consistent button styles and behavior. (checked)
+Verify consistent form field layouts and labels. (checked)
+Review dropdowns, tables, and navigation elements. (checked)
+Check the usability of Sales Entry and Sale Details screens. (checked)
+Check the usability of Payment and Balance screens. (checked)
+Review all seven report screens. (checked)
+Review the Audit Log Viewer. (checked)
+Verify that important information is clearly visible. (checked)
+Review validation, success, error, loading, and empty states. (checked)
+Identify confusing layouts and unnecessary interface elements. (checked)
+Improve navigation and workflow clarity. (checked)
+Check responsiveness across supported screen sizes. (checked)
+Gather and incorporate relevant feedback from the development team. (checked)
+Document identified UI issues and corresponding improvements. (checked)
+
+Acceptance Criteria:
+All Sprint 4 screens follow a consistent visual design. (checked)
+Typography and color usage are consistent. (checked)
+Buttons and form elements follow established styles. (checked)
+Tables and dropdowns are consistently presented. (checked)
+Sales, payment, and balance workflows are easy to understand. (checked)
+All seven report screens have consistent layouts. (checked)
+Audit Log Viewer follows the established design system. (checked)
+Important information is clearly visible. (checked)
+Validation and feedback states are properly represented. (checked)
+Identified usability issues are addressed. (checked)
+Designs are reviewed across supported screen sizes. (checked)
+Final UI designs are approved by the team. (checked)
+
+Dependencies:
+S4-UIX-01: Wireframes – Sales Entry and Line Items. (checked)
+S4-UIX-02: Wireframes – Payment and Balance Screens. (checked) 
+S4-UIX-03: Report Screens and Audit Viewer Design. (checked) 
+S4-UIX-04: High-Fidelity Mockups and Handoff Notes. (checked)
+Sprint 4 Developer implementation. (checked)
+Existing HOPE ERP design system. (checked)
+Feedback from the development and testing teams. (checked)
+
+Definition of Done:
+All Sprint 4 screens are reviewed. (checked)
+Visual inconsistencies are identified and corrected. (checked)
+Form and navigation consistency is verified. (checked) 
+Sales, payment, and balance screens are reviewed. (checked)
+All seven report screens are reviewed. (checked)
+Audit Log Viewer is reviewed. (checked)
+Usability issues are documented and addressed. (checked)
+Responsive layouts are reviewed. (checked)
+Final design files are updated. (checked)
+Updated designs are shared with the development team. (checked)
+Changes are committed and pushed to the assigned Git branch. (checked)
+Task is reviewed and accepted by the team. (checked)
